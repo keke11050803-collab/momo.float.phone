@@ -267,7 +267,8 @@ export function MainApp() {
     })();
 
     // 安卓全屏兜底。是否请求全屏在每次点击时读取，设置切换后无需重载。
-    const isMobile = window.matchMedia("(max-width: 500px) and (hover: none) and (pointer: coarse)").matches;
+    // 只按宽度判断：指针类型在部分浏览器里不可靠，会把手机误判成桌面。
+    const isMobile = window.matchMedia("(max-width: 500px)").matches;
     if (!isMobile) return () => {
       cancelled = true;
     };

@@ -930,7 +930,9 @@ function useAndroidCaretKeyboardLift() {
       return;
     }
 
-    const mobileMq = window.matchMedia("(max-width: 500px) and (hover: none) and (pointer: coarse)");
+    // 只按宽度判断：部分安卓浏览器会把触屏报成 hover:hover + pointer:fine，
+    // 带上指针条件会让键盘顶起整套逻辑静默失效。
+    const mobileMq = window.matchMedia("(max-width: 500px)");
     const viewport = window.visualViewport;
     let focusedElement: HTMLElement | null = null;
     let raf = 0;

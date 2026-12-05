@@ -1032,7 +1032,10 @@
    距 20→5.13vw、图标 58→14.87vw、dock 354→90.77vw），窄屏呈现与正常
    手机完全相同的比例观感，无多余留白；网格/dock 同源，天然对齐。
    ≥374px 不受影响。 */
-@media (max-width: 373px) and (hover: none) and (pointer: coarse) {
+/* 只按宽度判断：部分浏览器（升级后 / 小众内核 / 开了桌面版）会把触屏
+   报成 hover: hover + pointer: fine，继续带上指针条件会让手机退回
+   390px 固定手机模型，比屏幕宽、右边显示不全。 */
+@media (max-width: 373px) {
   .icon-grid,
   .dock {
     --slot-size: 16.92vw;
@@ -1056,7 +1059,7 @@
 
 /* ── Mobile responsive ── */
 
-@media (max-width: 500px) and (hover: none) and (pointer: coarse) {
+@media (max-width: 500px) {
   /* 窄屏与常规手机字号/间距安全兜底：防止极窄视口（如 327px）下，
      --phone-shell-wrap 被超宽子元素撑开导致左右被裁切 */
   .phone-shell {

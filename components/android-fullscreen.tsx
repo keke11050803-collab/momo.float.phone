@@ -13,9 +13,8 @@ import { shouldRequestPwaFullscreen } from "@/lib/pwa-display-mode";
  */
 export function AndroidFullscreen() {
   useEffect(() => {
-    const isMobile = window.matchMedia(
-      "(max-width: 500px) and (hover: none) and (pointer: coarse)"
-    ).matches;
+    // 只按宽度判断：指针类型在部分浏览器里不可靠，会把手机误判成桌面。
+    const isMobile = window.matchMedia("(max-width: 500px)").matches;
     if (!isMobile) return;
 
     function tryFullscreen() {
