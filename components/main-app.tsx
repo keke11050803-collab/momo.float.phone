@@ -9,8 +9,10 @@ import { RealityBridgeScheduler } from "@/components/reality-bridge-scheduler";
 import { MediaMaintenanceScheduler } from "@/components/media-maintenance-scheduler";
 import { DesktopShell } from "./desktop-shell";
 import { OfflinePushRevampAnnouncement } from "./offline-push-revamp-announcement";
+import { UpdateWelcomeAnnouncement } from "./update-welcome-announcement";
 import { SplashAnimation } from "./splash-animation";
 import { MusicProvider } from "@/lib/music-context";
+import { backfillCharacterMomentsCoverMemories } from "@/lib/character-moments-profile";
 import { hydrateKvDb, isKvHydrated } from "@/lib/kv-db";
 import { getThemeAssetMap, readThemeProfile } from "@/lib/theme-storage";
 import { resolveActiveIconSkins, type ThemeProfile } from "@/lib/theme-types";
@@ -227,6 +229,7 @@ async function prepareDesktopThemeForFirstPaint(): Promise<PreparedDesktopTheme>
 }
 
 export function MainApp() {
+  const [welcomeDone,setWelcomeDone] = useState(false);
   const [preparedDesktopTheme, setPreparedDesktopTheme] = useState<PreparedDesktopTheme | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [splashDismissed, setSplashDismissed] = useState(false);
@@ -250,6 +253,9 @@ export function MainApp() {
         return;
       }
       setKvHydrateFailed(false);
+      void backfillCharacterMomentsCoverMemories().catch(error => {
+        console.warn("[MainApp] moments cover memory backfill failed:", error);
+      });
 
       let nextPreparedTheme: PreparedDesktopTheme | null = null;
       try {
@@ -314,11 +320,12 @@ export function MainApp() {
       ) : (
         <main className="app-root">
           <MusicProvider>
-            <DesktopShell
+            <div style={{display:"contents"}} inert={!welcomeDone}><DesktopShell
               initialThemeProfile={preparedDesktopTheme?.profile}
               initialThemeAssets={preparedDesktopTheme?.assets}
-            />
-            <OfflinePushRevampAnnouncement />
+            /></div>
+            <UpdateWelcomeAnnouncement onDone={setWelcomeDone}/>
+            {welcomeDone && <OfflinePushRevampAnnouncement />}
             <CloudBackupScheduler />
             <RealityBridgeScheduler />
             <MediaMaintenanceScheduler />

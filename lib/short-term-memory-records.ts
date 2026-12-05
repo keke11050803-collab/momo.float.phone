@@ -2,6 +2,7 @@ import { kvGet, kvSet, kvSetAsync, registerDynamicPrefix } from "./kv-db";
 import { getNativeTimelineEntryKey } from "./native-timeline-key";
 import type { NativeTimelineEntry } from "./short-term-assembler";
 import type { ChatMessage } from "./chat-storage";
+import { isNativeMemorySourceDeleted } from "./memory-source-deletions";
 
 const HIDDEN = "ai_phone_hidden_short_term_memory:";
 const MANUAL = "ai_phone_manual_short_term_memory:";
@@ -64,11 +65,19 @@ export async function persistShortMemoryChanges(characterId: string): Promise<vo
   }
 }
 
+export function removeManualShortMemoryUpdate(characterId: string, id: string) {
+  return { [MANUAL + characterId]: (raw: string | null) => {
+    const entries: unknown = JSON.parse(raw ?? "[]");
+    if (!Array.isArray(entries)) throw new Error("无法读取角色短期记忆。");
+    return JSON.stringify(entries.filter(item => item?.id !== id));
+  } };
+}
+
 export function mergeShortMemoryEntries(characterId: string, native: NativeTimelineEntry[], includeDeleted = false, after?: string): NativeTimelineEntry[] {
   const map = new Map(native.map(entry => [getNativeTimelineEntryKey(entry), entry]));
   loadManualShortMemories(characterId).forEach(entry => { if (!after || entry.timestamp > after) map.set(getNativeTimelineEntryKey(entry), entry); });
   const hidden = hiddenMemoryKeys(characterId);
-  return [...map.values()].filter(entry => includeDeleted || !isMemoryEntryDeleted(entry, hidden)).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  return [...map.values()].filter(entry => !isNativeMemorySourceDeleted(characterId, entry) && (includeDeleted || !isMemoryEntryDeleted(entry, hidden))).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 }
 
 /** Exclude deleted current-chat turns too; the original visible chat remains intact. */
@@ -80,7 +89,9 @@ export function applyShortMemoryToChatHistory(characterId: string, history: Chat
   return history.filter(message => {
     const entry: NativeTimelineEntry = { id: message.id, sourceApp: "chat", sourceDetail: appId === "group_chat" ? "group" : "direct",
       ...(appId === "group_chat" ? { groupSessionId: message.sessionId } : { sessionId: message.sessionId }), timestamp: message.createdAt, content: message.content };
-    return !isMemoryEntryDeleted(entry, hidden);
+    const reactionId = message.mediaData?.personalNoteReactionId;
+    return !isMemoryEntryDeleted(entry, hidden) && !isNativeMemorySourceDeleted(characterId, entry)
+      && !(reactionId && isNativeMemorySourceDeleted(characterId, { sourceApp: "diary", id: `personal_note_reaction_${reactionId}` }));
   }).map(message => {
     const replacement = manual.get(`${message.sessionId}\u0000${message.id}`);
     return replacement ? { ...message, content: replacement.memoryRawContent ?? replacement.content, createdAt: replacement.timestamp } : message;

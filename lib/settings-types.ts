@@ -300,13 +300,13 @@ export type ContentAppId =
     | "chat" | "diary" | "music" | "reading"
     | "forum" | "cocreate" | "story" | "game" | "xiaohongshu" | "dwelling"
     | "checkphone" | "shopping" | "calendar" | "interview_magazine"
-    | "moments" | "group_chat" | "vn" | "adventure";
+    | "moments" | "group_chat" | "vn" | "facing" | "adventure";
 
 export const CONTENT_APP_IDS: ContentAppId[] = [
     "chat", "diary", "music", "reading",
     "cocreate", "story", "game", "xiaohongshu", "dwelling",
     "checkphone", "shopping", "calendar", "interview_magazine",
-    "moments", "group_chat", "vn", "adventure"
+    "moments", "group_chat", "vn", "facing", "adventure"
 ];
 
 export const CONTENT_APP_LABELS: Record<ContentAppId, string> = {
@@ -327,6 +327,7 @@ export const CONTENT_APP_LABELS: Record<ContentAppId, string> = {
     moments: "朋友圈",
     group_chat: "群聊",
     vn: "漫卷",
+    facing: "面对面",
     adventure: "冒险",
 };
 
@@ -352,6 +353,8 @@ export type CharacterBinding = {
 // Overall binding configuration
 export type BindingConfig = {
     globalDefaults: BindingSlot;
+    /** Include global world books alongside the effective local selection. Defaults to true. */
+    stackGlobalWorldBooks?: boolean;
     /** App-level defaults shared by every character; character app overrides still win. */
     appDefaults?: Partial<Record<string, BindingSlot>>;
     characterBindings: CharacterBinding[];
