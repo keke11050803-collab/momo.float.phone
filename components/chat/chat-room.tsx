@@ -63,7 +63,8 @@ import { appendChatOfflineTurn, clearChatOfflineTurns, deleteChatOfflineTurn, de
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
 import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismiss-auto-send";
-import { cancelBailoutKey } from "@/lib/push-bailout-client";
+import { armTimedWakeBailout, cancelBailoutKey } from "@/lib/push-bailout-client";
+import { makeTimedWakeId, saveTimedWakeSchedule, type TimedWakeSchedule } from "@/lib/timed-wake-storage";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
 import { AlertCircle, Blocks, Bookmark, Check, Trash2, User, ChevronLeft, ChevronRight, Clapperboard, Clock, Gift, Languages, Loader2, MessageCircle, MoreHorizontal, PhoneCall, X } from "lucide-react";
@@ -3086,13 +3087,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     ): Promise<{ hasVisible: boolean; stateValues: StateValue[]; triggerCall?: "voice" | "video"; hasDecline?: boolean }> => {
         throwIfGenerationStopped(options);
         const responseBatchId = options?.responseBatchId || createResponseBatchId();
-        const forcedStoryEnabled = !session.isGroup
-            && loadChatSessions().find((item) => item.id === session.id)?.allowForcedOfflineStory === true;
-        const forcedStory = forcedStoryEnabled
-            ? extractForcedStoryTrigger(aiResponseText)
-            : { text: aiResponseText, description: undefined };
-        aiResponseText = forcedStory.text;
-
         const automaticActions = extractChatAutomation(aiResponseText);
         aiResponseText = automaticActions.text;
         aiResponseText = applyListeningRoomReply(aiResponseText, session.id, session.contactId, responseBatchId);
@@ -3124,7 +3118,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
 
         const rawResponseText = options?.rawResponseText
-            ? extractChatAutomation(extractForcedStoryTrigger(options.rawResponseText).text).text
+            ? extractChatAutomation(options.rawResponseText).text
             : aiResponseText;
         const previousState = session.isGroup
             ? getLatestStateValues(session.id)
