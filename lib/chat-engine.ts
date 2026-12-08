@@ -358,6 +358,9 @@ type ChatPromptBuildOptions = {
     followUpDelay?: number;
     timedWakeElapsedMinutes?: number;
     timedWakeIntent?: string;
+    /** 虚拟时钟（毫秒）：离线补发/主动联系时传入“本该触发那一刻”，
+     * 让角色脑中的“现在”回到那个时刻，而不是用户点开 App 的瞬间。 */
+    virtualNowMs?: number;
     periodCareContext?: string;
     appId?: string;
     appTags?: string[];
@@ -1940,7 +1943,9 @@ export async function buildChatPromptMessages(
         ]
         : history;
 
-    const now = new Date();
+    const now = typeof options?.virtualNowMs === "number" && Number.isFinite(options.virtualNowMs)
+        ? new Date(options.virtualNowMs)
+        : new Date();
     const promptTimeContext = buildCharacterTimeContext(character.timeZone, now);
     const promptTimestampOptions = getPromptTimestampOptionsForTimeContext(promptTimeContext);
     const memConfig = loadMemoryConfig();

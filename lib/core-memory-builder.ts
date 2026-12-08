@@ -12,6 +12,7 @@ import {
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { simpleLLMCall } from "./api-helpers";
+import { formatMemoryEntryDate } from "./prompt-time";
 
 const coreBuildingSet = new Set<string>();
 
@@ -30,7 +31,10 @@ function formatCoreTimelineForSummarization(
 ): { eventsText: string; earliest: string; latest: string; count: number } | null {
     if (entries.length === 0) return null;
     return {
-        eventsText: entries.map(entry => `- ${entry.content}`).join("\n"),
+        // 让每条记忆带上自己的日期：三层压缩（短期→长期→核心）都靠它保住时间，
+        // 否则模型只看到跳动的时间跨度，只能靠“事件挨着”猜前后，
+        // 就会出现“前天的事记成昨天”。
+        eventsText: entries.map(entry => `- ${formatMemoryEntryDate(entry.timestamp)}${entry.content}`).join("\n"),
         earliest: entries[0].timestamp,
         latest: entries[entries.length - 1].timestamp,
         count: entries.length,

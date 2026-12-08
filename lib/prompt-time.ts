@@ -52,6 +52,20 @@ export function formatPromptTimestamp(isoStr: string, options?: PromptTimestampO
   return `(${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())})`;
 }
 
+/**
+ * 记忆压缩专用：把时间戳格式化成行首的日期前缀，例如 `[2026-12-07 05:43] `。
+ * 三层记忆（短期 → 长期 → 核心）压缩时都靠它保住每条事件的准确日期，
+ * 避免模型只能靠“事件挨着”猜前后，把前天的事记成昨天。
+ * 解析失败时返回空字符串，不弄脏原文。
+ */
+export function formatMemoryEntryDate(timestamp: string | undefined | null): string {
+  if (!timestamp) return "";
+  const date = new Date(timestamp);
+  if (isNaN(date.getTime())) return "";
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `[${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}] `;
+}
+
 export function formatPromptEventLabel(label: string, timestamp: string, timeAware?: boolean, timestampOptions?: PromptTimestampOptions): string {
   const enabled = resolvePromptTimeAware(timeAware);
   if (!enabled) return `[${label}]`;

@@ -43,6 +43,7 @@ import {
     formatPromptEventLabel,
     formatPromptTimestamp,
     formatStoredPromptEventContent,
+    formatMemoryEntryDate,
     resolvePromptTimeAware,
     type PromptTimestampOptions,
 } from "./prompt-time";
@@ -1571,8 +1572,10 @@ export function formatTimelineForSummarization(
     if (entries.length === 0) return null;
 
     const timeAware = resolvePromptTimeAware(options?.timeAware);
+    // 无论 timeAware 开关如何，都要带日期：这是记忆压缩的原料，
+    // 丢了日期三层压缩后就只能靠猜，出现“前天记成昨天”。
     const eventsText = entries
-        .map(e => `- ${timeAware ? e.content : formatStoredPromptEventContent(e.content, {
+        .map(e => `- ${formatMemoryEntryDate(e.timestamp)}${timeAware ? e.content : formatStoredPromptEventContent(e.content, {
             label: "事件",
             timestamp: e.timestamp,
             timeAware,

@@ -29,6 +29,8 @@ import {
     loadIdleReconnectRules,
     markIdleReconnectFired,
     resetIdleReconnectForSession,
+    resolveIdleIntervalMs as resolveIdleIntervalMsFromStorage,
+    ensureIdleIntervalMinutes,
     suppressIdleReconnectUntil,
     type IdleReconnectRule,
 } from "./idle-reconnect-storage";
@@ -84,6 +86,12 @@ function resolveTimedWakeElapsedMinutes(sched: TimedWakeSchedule, history: ChatM
     }
     return Math.max(1, Math.round((atMs - sched.createdAt) / 60000));
 }
+
+/**
+ * 取本次静默/追发的间隔（毫秒）。
+ * 实现已上提到 idle-reconnect-storage，本地触发与离线预约共用同一套随机逻辑。
+ */
+const resolveIdleIntervalMs = resolveIdleIntervalMsFromStorage;
 
 // ── Module state ───────────────────────────────────────────
 let stopInterval: (() => void) | null = null;
@@ -704,7 +712,7 @@ function pollIdleReconnect(now: number) {
         const maxLimit = rule.maxConsecutive ?? IDLE_RECONNECT_MAX_CONSECUTIVE;
         if (effectiveConsecutive >= maxLimit) continue;
 
-        const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
+        const intervalMs = ensureIdleIntervalMinutes(rule) * 60_000;
         const nextDueAt = Math.max(
             lastUserAt + intervalMs,
             rule.lastFiredAt ? rule.lastFiredAt + intervalMs : 0,
@@ -745,7 +753,10 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number, si
         void cancelBailoutPrefix(`idle:${rule.id}:`);
 
         const latestMessages = loadChatMessages(session.id);
-        const elapsedMinutes = Math.max(1, Math.round((Date.now() - lastUserAt) / 60000));
+        // 虚拟时钟：按“本该触发那一刻”算沉默时长，而不是用户点开 App 的瞬间。
+        // 没有模拟时间戳（实时触发）时退回当前时间。
+        const virtualNowMs = simulatedCreatedAt ? Date.parse(simulatedCreatedAt) : Date.now();
+        const elapsedMinutes = Math.max(1, Math.round((virtualNowMs - lastUserAt) / 60000));
 
         backgroundController = beginBackgroundApiRun(session.id);
         backgroundGeneratingSessions.add(session.id);
@@ -770,12 +781,13 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number, si
             {
                 appTags: ["chat", "text", "idle_wake"],
                 timedWakeElapsedMinutes: elapsedMinutes,
+                virtualNowMs,
                 signal: backgroundController.signal,
             },
         );
 
         if (isBackgroundGenerationCancelled(session.id)) {
-            const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
+            const intervalMs = resolveIdleIntervalMs(rule);
             const suppressed = suppressIdleReconnectUntil(rule.id, Date.now() + intervalMs);
             if (suppressed) void armIdleReconnectBailout(suppressed);
             window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
@@ -829,7 +841,8 @@ async function fireTimedWake(sched: TimedWakeSchedule, simulatedCreatedAt?: stri
         if (!session || session.contactId !== sched.characterId) return;
 
         const latestMessages = loadChatMessages(session.id);
-        const elapsedMinutes = resolveTimedWakeElapsedMinutes(sched, latestMessages, simulatedCreatedAt ? Date.parse(simulatedCreatedAt) : Date.now());
+        const virtualNowMs = simulatedCreatedAt ? Date.parse(simulatedCreatedAt) : Date.now();
+        const elapsedMinutes = resolveTimedWakeElapsedMinutes(sched, latestMessages, virtualNowMs);
 
         console.log("[TimedWake] Dispatching followup-started for session:", session.id);
         backgroundController = beginBackgroundApiRun(session.id);
@@ -845,6 +858,7 @@ async function fireTimedWake(sched: TimedWakeSchedule, simulatedCreatedAt?: stri
                 appTags: ["chat", "text", wakeTag],
                 timedWakeElapsedMinutes: elapsedMinutes,
                 timedWakeIntent: sched.intent,
+                virtualNowMs,
                 signal: backgroundController.signal,
             },
         );

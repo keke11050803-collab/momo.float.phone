@@ -25,6 +25,8 @@ import { loadTimedWakeSchedules, type TimedWakeSchedule } from "./timed-wake-sto
 import {
     IDLE_RECONNECT_MAX_CONSECUTIVE,
     loadIdleReconnectRules,
+    resolveIdleIntervalMs,
+    ensureIdleIntervalMinutes,
     type IdleReconnectRule,
 } from "./idle-reconnect-storage";
 import { loadCharacters } from "./character-storage";
@@ -412,7 +414,7 @@ export async function armIdleReconnectBailout(rule: IdleReconnectRule): Promise<
             return { ok: false, reason: "已达到连续主动联系上限" };
         }
 
-        const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
+        const intervalMs = ensureIdleIntervalMinutes(rule) * 60_000;
         const nextDueAt = Math.max(
             lastUserAt + intervalMs,
             rule.lastFiredAt ? rule.lastFiredAt + intervalMs : 0,
@@ -426,10 +428,13 @@ export async function armIdleReconnectBailout(rule: IdleReconnectRule): Promise<
         }
 
         const elapsedMinutes = Math.max(1, Math.round((fireAt - lastUserAt) / 60000));
+        // 虚拟时钟：prompt 在手机端预先烤好，所以“现在几点”必须按预定触发时刻算，
+        // 否则服务端到点发出的那句话会是“刚被叫醒”的语境。
+        const virtualNowMs = fireAt;
         const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
             session,
             history,
-            { appTags: ["chat", "text", "idle_wake"], timedWakeElapsedMinutes: elapsedMinutes },
+            { appTags: ["chat", "text", "idle_wake"], timedWakeElapsedMinutes: elapsedMinutes, virtualNowMs },
         );
         maybeAppendCallInvite(llmMessages, rule.characterId);
         maybeAppendShortcutCapability(llmMessages, { continuationAvailable: true });
