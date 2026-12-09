@@ -1,4 +1,4 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
 @import "../styles/tokens.css";
 @import "../styles/base.css";
 @import "../styles/components.css";
@@ -230,3 +230,40 @@
 .story-multi-select-bar button:disabled { opacity: .42; }
 .story-multi-select-bar button.is-danger { color: #b84e4e; }
 .story-multi-select-bar .story-multi-select-icon { width: 36px; padding: 0; color: var(--c-story-text, #594d40); background: transparent; }
+
+/* ──────────────────────────────────────────────────────────────
+   省电模式（低配模式）
+   <html class="perf-lite"> 时启用。由「设置 → Runtime → 省电模式」控制。
+   只干三件事，都是纯粹的 GPU 开销，不影响配色和布局：
+   1) 关掉全站 backdrop-filter（毛玻璃，安卓逐帧实时模糊的主力开销）
+   2) 关掉元素自身的 filter: blur()（同一类开销）
+   3) 把用变量的模糊档位压到 0
+   ────────────────────────────────────────────────────────────── */
+html.perf-lite,
+html.perf-lite *,
+html.perf-lite *::before,
+html.perf-lite *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.perf-lite {
+  --ui-blur: 0px;
+  --ui-blur-light: 0px;
+  --ui-blur-heavy: 0px;
+  --ui-blur-icon: 0px;
+  --ui-saturate: 100%;
+  --im26-glass-filter: none;
+  --rb-glass-blur: 0px;
+}
+
+/* 只给低配场景留个兜底：装饰性无限动画（旋转/漂移）在此模式下停掉，
+   但「加载中」的旋转保留，否则会看不出在加载。
+   注意：唱片旋转（music-vinyl-spin）用户明确要求保留，不要加进来。 */
+html.perf-lite .cpAuraDrift,
+html.perf-lite .cpMusicAurora,
+html.perf-lite .mp-drift-a,
+html.perf-lite .mp-drift-b,
+html.perf-lite .mp-breath {
+  animation: none !important;
+}

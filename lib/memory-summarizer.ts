@@ -180,10 +180,17 @@ export async function runSummarizationPipeline(
     setLastSummarizedTimestamp(characterId, latest);
     resetEventCounter(characterId);
 
-    // Enforce long-term limit
+    // Enforce long-term limit：超额时优淘汰最不重要的，importance 相同再淘汰更旧的
     const allLongTerm = await loadMemoryEntries(characterId);
     if (allLongTerm.length > config.maxLongTermEntries) {
-        const excess = allLongTerm.slice(0, allLongTerm.length - config.maxLongTermEntries);
+        const excessCount = allLongTerm.length - config.maxLongTermEntries;
+        const excess = [...allLongTerm]
+            .sort((a, b) => {
+                const byImportance = (a.importance ?? 0) - (b.importance ?? 0);
+                if (byImportance !== 0) return byImportance;
+                return a.createdAt.localeCompare(b.createdAt);
+            })
+            .slice(0, excessCount);
         await deleteMemoryEntries(excess.map(e => e.id));
     }
 

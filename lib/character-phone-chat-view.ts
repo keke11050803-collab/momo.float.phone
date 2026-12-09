@@ -1,6 +1,7 @@
 import {kvGet,kvSet,registerDynamicPrefix} from "./kv-db";
 import {loadChatScope} from "./chat-scope-storage";
 import {resolveUserIdentity} from "./settings-storage";
+import {parseFlexibleTime} from "./relative-time";
 import type {CheckPhoneChatPayload} from "./checkphone-config";
 
 const PREFIX="character_phone_chat_view_";
@@ -32,5 +33,7 @@ export function markCharacterPhoneUpdates(characterId:string,before:CheckPhoneCh
  if(openId)unread.delete(openId);
  return {view:save(characterId,{...current,unread:[...unread]}),updated};
 }
-export function phoneMessageDay(value:string){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleDateString("zh-CN"):"";}
-export function phoneMessageTime(value:string){const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"}):value;}
+export function phoneMessageDay(value:string,anchor?:string|Date){const parsed=parseFlexibleTime(value,anchor);return parsed?parsed.date.toLocaleDateString("zh-CN"):"";}
+export function phoneMessageTime(value:string,anchor?:string|Date){const parsed=parseFlexibleTime(value,anchor);if(!parsed)return value;return parsed.date.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"});}
+/** 把消息时间归一化成可比较的毫秒数，解析不出来当 0（排序沉底）。*/
+export function phoneMessageTimestamp(value:string,anchor?:string|Date){const parsed=parseFlexibleTime(value,anchor);return parsed?parsed.date.getTime():0;}

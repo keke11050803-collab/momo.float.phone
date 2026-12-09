@@ -640,6 +640,16 @@
   font-size: calc(12.6px*var(--app-text-scale,1));
 }
 
+/* 全局卡是 column + flex-start 布局，文字容器会按最长一行撑到 max-content，
+   导致 ellipsis 失效、三张小卡把网格顶宽。强制回收到卡片内部宽度。 */
+.binding-choice-card-global .binding-card-copy,
+.binding-choice-card-global .binding-choice-label,
+.binding-choice-card-global .binding-choice-desc,
+.binding-choice-card-global .binding-choice-value {
+  width: 100%;
+  max-width: 100%;
+}
+
 .binding-choice-desc {
   min-width: 0;
   overflow: hidden;

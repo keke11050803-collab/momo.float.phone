@@ -3877,9 +3877,9 @@
   justify-content: space-between;
   gap: 8px;
   font-family: "Courier New", monospace;
-  font-size: calc(9.5px*var(--app-text-scale,1));
+  font-size: calc(8.5px*var(--app-text-scale,1));
   line-height: 1.2;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.03em;
   color: var(--book-accent);
   opacity: 0.92;
   white-space: nowrap;

@@ -36,6 +36,7 @@ import { ChatPluginSlot } from "@/components/chat/chat-plugin-slot";
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
 import { CHAT_PLUGIN_SLOTS_CHANGED_EVENT, getChatPluginRuntime } from "@/lib/chat-plugin-runtime";
 import { getQuotePreview, normalizeQuotePreviewText } from "@/lib/chat-quote-preview";
+import { parsePlainContentParts } from "@/lib/rich-message-parser";
 
 interface MessageBubbleProps {
     quoteSource?: ChatMessage;
@@ -728,6 +729,70 @@ function TextBubble({ content, onActionSelect, defaultTranslationExpanded = fals
     return <BilingualTextBlock text={content} onActionSelect={onActionSelect} mode="markdown" defaultExpanded={defaultTranslationExpanded} />;
 }
 
+/**
+ * 引用气泡里的正文：先走一遍富媒体解析，把 [语音条:...] 之类渲染成真气泡，
+ * 而不是把标签原样当文字漏出来。只处理语音条与其他富媒体项，不处理状态栏/内心。
+ */
+function QuoteReplyBody({
+    msg,
+    content,
+    onActionSelect,
+    defaultTranslationExpanded,
+}: {
+    msg: ChatMessage;
+    content: string;
+    onActionSelect?: (text: string) => void;
+    defaultTranslationExpanded?: boolean;
+}) {
+    const parts = useMemo(() => parsePlainContentParts(content), [content]);
+    if (parts.length === 0) {
+        return <TextBubble content={content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
+    }
+    return (
+        <div className="flex flex-col gap-1.5 min-w-0">
+            {parts.map((part, index) => {
+                if (part.mediaType) {
+                    // 引用里的富媒体（语音/图片/红包/...）一律退回可读文字，不做播放。
+                    return (
+                        <TextBubble
+                            key={index}
+                            content={describeQuotedRichPart(part)}
+                            onActionSelect={onActionSelect}
+                            defaultTranslationExpanded={defaultTranslationExpanded}
+                        />
+                    );
+                }
+                return (
+                    <TextBubble
+                        key={index}
+                        content={part.content}
+                        onActionSelect={onActionSelect}
+                        defaultTranslationExpanded={defaultTranslationExpanded}
+                    />
+                );
+            })}
+        </div>
+    );
+}
+
+/** 把引用里的非语音富媒体项转成可读描述。 */
+function describeQuotedRichPart(part: { mediaType?: string; mediaData?: ChatMessage["mediaData"] }): string {
+    const d = part.mediaData;
+    switch (part.mediaType) {
+        case "image": return "[图片]";
+        case "sticker": return "[表情包]";
+        case "red_packet": return "[红包]";
+        case "transfer": return "[转账]";
+        case "gift": return "[礼物]";
+        case "location": return "[位置]";
+        case "contact_card": return `[名片${d?.contactCardName ? "：" + d.contactCardName : ""}]`;
+        case "music_share": return `[音乐${d?.musicTitle ? "：" + d.musicTitle : ""}]`;
+        case "media_file": return `[文件${d?.fileName ? "：" + d.fileName : ""}]`;
+        case "audio": return d?.label ? `[语音] ${d.label}` : "[语音]";
+        default: return d?.label || "[消息]";
+    }
+}
+
 function QuoteBubble({
     msg,
     displayContent,
@@ -785,7 +850,8 @@ function QuoteBubble({
                 </div>
                 <div className="chat-quote-reply">
                     <span className="imessage-bubble-surface" aria-hidden="true" />
-                    <TextBubble
+                    <QuoteReplyBody
+                        msg={msg}
                         content={displayContent ?? msg.content}
                         onActionSelect={onActionSelect}
                         defaultTranslationExpanded={defaultTranslationExpanded}
@@ -807,7 +873,8 @@ function QuoteBubble({
                 {previewText}
             </div>
             <div className="chat-quote-classic-body">
-                <TextBubble
+                <QuoteReplyBody
+                    msg={msg}
                     content={displayContent ?? msg.content}
                     onActionSelect={onActionSelect}
                     defaultTranslationExpanded={defaultTranslationExpanded}

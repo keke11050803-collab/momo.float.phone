@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/ui/modal";
 import { formatIsoDate } from "@/lib/calendar-utils";
 import { loadDiaryEntryFontAssetId, loadDiaryEntryFontScale } from "@/lib/diary-entry-storage";
 import { getThemeAssetDataUrl } from "@/lib/theme-storage";
+import { repairFontDataUrl } from "@/lib/font-asset";
 import { PersonalNoteActionDialog, type NoteAction } from "./personal-note-actions";
 import { useDiaryPaperFont } from "./use-diary-paper-font";
 import {
@@ -192,7 +193,7 @@ export function PersonalNotesPage({ kind, identityId, onBack, onNotice }: {
     if (!assetId) return;
     let active = true;
     void getThemeAssetDataUrl(assetId).then(url => {
-      if (active) setFontDataUrl(url);
+      if (active) setFontDataUrl(url ? repairFontDataUrl(url) : null);
     }).catch(() => {});
     return () => { active = false; };
   }, [isDiary]);

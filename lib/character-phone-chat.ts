@@ -9,11 +9,20 @@ import {loadPhoneSnapshot,savePhoneSnapshot,updatePhoneSnapshot,updatePhoneSnaps
 import {cleanStreamText} from "./stream-preview";
 import {splitReverseReply} from "./reverse-phone-replies";
 import {throwIfAborted} from "./abort-utils";
+import {parseFlexibleTime} from "./relative-time";
 import type {Character} from "./character-types";
 import type {CheckPhoneChatConversation,CheckPhoneChatPayload,CheckPhoneSnapshot} from "./checkphone-config";
 export const PHONE_CHAT_CHANGED="character-phone-chat-updated";
 const id=()=>globalThis.crypto.randomUUID();
 const norm=(name:string)=>name.normalize("NFKC").replace(/\s/g,"").toLowerCase();
+/** 会话排序用的时间权重：优先 lastActivityAt，退化到 timeLabel，相对词也能认。 */
+const phoneSortTime=(row:CheckPhoneChatConversation)=>{
+ const source=(row.lastActivityAt||row.timeLabel||"").trim();
+ if(!source)return 0;
+ const direct=Date.parse(source);
+ if(Number.isFinite(direct))return direct;
+ return parseFlexibleTime(source)?.date.getTime()??0;
+};
 export function characterPhoneContacts(owner:Character,payload?:CheckPhoneChatPayload|null):CheckPhoneChatConversation[]{
  const chars=loadCharacters(),world=getCharacterWorldGroup(owner.id),user=resolveUserIdentity(owner.id,"checkphone");
  const account=loadChatScope().chatAccountId;
@@ -27,7 +36,7 @@ export function characterPhoneContacts(owner:Character,payload?:CheckPhoneChatPa
  const rows=known.map(char=>{const prior=old.find(item=>item.peerCharacterId===char.id||norm(item.name)===norm(char.name));return {...prior,id:prior?.id??`phone_char_${char.id}`,peerCharacterId:char.id,peerType:"character" as const,name:char.name,preview:prior?.preview||"同世界角色",timeLabel:prior?.timeLabel||"",tagLabel:prior?.tagLabel||"同世界",messages:prior?.messages??[]};});
  const reserved=new Set([norm(userRow.name),...chars.map(char=>norm(char.name))]);
  const npcs=old.filter(item=>item.peerType!=="user"&&!item.id.startsWith("real_conv_")&&!reserved.has(norm(item.name))).map(item=>({...item,peerType:"npc" as const,peerCharacterId:undefined}));
- return [userRow,...rows,...npcs].sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(Date.parse(b.lastActivityAt||b.timeLabel)||0)-(Date.parse(a.lastActivityAt||a.timeLabel)||0));
+ return [userRow,...rows,...npcs].sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||phoneSortTime(b)-phoneSortTime(a));
 }
 /** 刷新时保留已产生的聊天历史与待接收状态，模型新生成的对话作为增量添加。 */
 export function mergeCharacterPhoneRefresh(

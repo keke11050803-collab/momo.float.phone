@@ -1478,6 +1478,74 @@
 .qa-drawer-item.is-active {
   background: rgba(0, 0, 0, 0.06);
 }
+/* 记忆结转中：卡片整体染淡紫底 + 底部流光进度条 */
+.qa-drawer-item.is-carrying {
+  position: relative;
+  overflow: hidden;
+  background: rgba(115, 89, 230, 0.08);
+  cursor: default;
+}
+.qa-drawer-item.is-carrying .qa-drawer-item-menu {
+  display: none;
+}
+.qa-drawer-item-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, rgba(115, 89, 230, 0.2), #7359e6, rgba(115, 89, 230, 0.2));
+  background-size: 200% 100%;
+  animation: qa-carrying-shimmer 1.2s linear infinite;
+}
+.qa-drawer-item.is-carrying .qa-drawer-item-time {
+  color: #7359e6;
+  font-weight: 600;
+}
+/* 顶部悬浮的全局提示条 */
+.qa-global-carrying-bar {
+  position: absolute;
+  top: calc(var(--qa-header-safe-top) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  border: 1px solid rgba(115, 89, 230, 0.3);
+  box-shadow: 0 4px 16px rgba(115, 89, 230, 0.18), inset 0 1px 1px #fff;
+  color: #583ec7;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  pointer-events: none;
+  animation: qa-carrying-slide-down 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.qa-global-carrying-progress {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(115, 89, 230, 0.08), rgba(115, 89, 230, 0.28), rgba(115, 89, 230, 0.08));
+  background-size: 200% 100%;
+  animation: qa-carrying-shimmer 1.2s linear infinite;
+}
+.qa-global-carrying-bar > svg,
+.qa-global-carrying-bar > span {
+  position: relative;
+  z-index: 1;
+}
+@keyframes qa-carrying-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes qa-carrying-slide-down {
+  from { opacity: 0; transform: translate(-50%, -8px) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
 .qa-drawer-item-main {
   flex: 1;
   min-width: 0;

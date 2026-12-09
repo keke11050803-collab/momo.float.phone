@@ -26,6 +26,7 @@ import { runSummarizationPipeline } from "@/lib/memory-summarizer";
 import { runCoreMemoryPipeline } from "@/lib/core-memory-builder";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "@/lib/settings-storage";
 import { generateEmbedding, resolveEmbeddingModel } from "@/lib/memory-embedding";
+import { backfillLongTermEmbeddings, type EmbeddingBackfillProgress } from "@/lib/memory-embedding-backfill";
 import { BINDING_ACCENTS } from "@/lib/ui-accent-colors";
 import { MemoryRepairDialog } from "./memory-repair-dialog";
 import { entriesForMemoryTab } from "@/lib/short-term-memory-repair";
@@ -210,6 +211,9 @@ export function MemoryBankPage({
     const [loading, setLoading] = useState(false);
     const [summarizing, setSummarizing] = useState(false);
     const [rebuildingCore, setRebuildingCore] = useState(false);
+    const [rebuildingEmbedding, setRebuildingEmbedding] = useState(false);
+    const [embeddingProgress, setEmbeddingProgress] = useState<EmbeddingBackfillProgress | null>(null);
+    const cancelEmbeddingRef = useRef(false);
     const [editingPrompt, setEditingPrompt] = useState<string | null>(null);
     const [editingCorePrompt, setEditingCorePrompt] = useState<string | null>(null);
     const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null);
@@ -480,6 +484,38 @@ export function MemoryBankPage({
             showNotice("核心记忆重建失败: " + String(err));
         } finally {
             setRebuildingCore(false);
+        }
+    };
+
+    const handleManualRebuildEmbedding = async () => {
+        if (!selectedCharId || rebuildingEmbedding) return;
+        cancelEmbeddingRef.current = false;
+        setRebuildingEmbedding(true);
+        setEmbeddingProgress(null);
+        try {
+            const result = await backfillLongTermEmbeddings(selectedCharId, {
+                onProgress: progress => setEmbeddingProgress(progress),
+                shouldCancel: () => cancelEmbeddingRef.current,
+            });
+            if (result.cancelled) {
+                showNotice(`已停止，本批已补 ${result.updated} 条`);
+            } else if (!result.ok) {
+                showNotice(result.error || "重建向量失败");
+            } else if (result.total === 0) {
+                showNotice(result.skipped > 0 ? `共 ${result.skipped} 条长期记忆，都已有向量` : "没有长期记忆需要补向量");
+            } else {
+                const parts = [`已为 ${result.updated} 条长期记忆补上向量`];
+                if (result.skipped > 0) parts.push(`跳过 ${result.skipped} 条（非长期或已有向量）`);
+                if (result.failed > 0) parts.push(`失败 ${result.failed} 条`);
+                showNotice(parts.join("，"));
+                loadDetailData(selectedCharId);
+            }
+        } catch (err) {
+            console.error("[MemoryBank] Embedding rebuild failed:", err);
+            showNotice("重建向量失败: " + String(err));
+        } finally {
+            setRebuildingEmbedding(false);
+            setEmbeddingProgress(null);
         }
     };
 
@@ -1174,6 +1210,36 @@ export function MemoryBankPage({
                                 setConfig(next);
                                 saveMemoryConfig(next);
                             }} />
+                        </div>
+                    </div>
+                    <div className="menu-item">
+                        <MemorySettingsIcon icon={Zap} color={BINDING_ACCENTS.embedding} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">重建向量</span>
+                            <span className="menu-desc">
+                                {embeddingProgress
+                                    ? `处理中 ${embeddingProgress.processed}/${embeddingProgress.total}，已补 ${embeddingProgress.updated} 条`
+                                    : "给缺 embedding 的长期记忆补上向量索引（已有向量的不动）"}
+                            </span>
+                        </div>
+                        <div className="menu-right">
+                            {rebuildingEmbedding ? (
+                                <button
+                                    className="ui-btn ui-btn-outline py-1 px-3 ts-12"
+                                    onClick={() => { cancelEmbeddingRef.current = true; }}
+                                >
+                                    停止
+                                </button>
+                            ) : (
+                                <button
+                                    className="ui-btn ui-btn-outline py-1 px-3 ts-12"
+                                    onClick={handleManualRebuildEmbedding}
+                                    disabled={!selectedCharId}
+                                >
+                                    <Zap size={12} className="mr-1" />
+                                    重建
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>

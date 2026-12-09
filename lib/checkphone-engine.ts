@@ -46,6 +46,7 @@ import {
   type CheckPhoneManifest,
 } from "./checkphone-config";
 import { formatChatUiTime } from "./chat-time";
+import { formatFlexibleTimeAbsolute } from "./relative-time";
 import {
   normalizeJsonTypography,
   parseJsonWithRepair,
@@ -4889,7 +4890,7 @@ function parsePhotosBlockPayload(text: string): PhoneBlockParseResult {
   };
 }
 
-function normalizePhotosPayload(payload: unknown): CheckPhonePhotosPayload | null {
+function normalizePhotosPayload(payload: unknown, anchor?: string | Date): CheckPhonePhotosPayload | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
   const albumsRaw = Array.isArray(record.albums) ? record.albums : [];
@@ -4914,7 +4915,8 @@ function normalizePhotosPayload(payload: unknown): CheckPhonePhotosPayload | nul
       if (!photoItem || typeof photoItem !== "object") return;
       const photo = photoItem as Record<string, unknown>;
       const photoTitle = typeof photo.title === "string" ? photo.title.trim() : "";
-      const shotAtLabel = typeof photo.shotAtLabel === "string" ? photo.shotAtLabel.trim() : "";
+      const rawShotAtLabel = typeof photo.shotAtLabel === "string" ? photo.shotAtLabel.trim() : "";
+      const shotAtLabel = formatFlexibleTimeAbsolute(rawShotAtLabel, anchor) || rawShotAtLabel;
       const locationLabel = typeof photo.locationLabel === "string" ? photo.locationLabel.trim() : "";
       const description = typeof photo.description === "string" ? photo.description.trim() : "";
       const previewIcon = typeof photo.previewIcon === "string" ? photo.previewIcon.trim() : "";
@@ -4984,7 +4986,7 @@ export async function generateCheckPhonePhotos(
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
     const { parsed } = parsePhotosBlockPayload(rawOutput);
-    const payload = normalizePhotosPayload(parsed);
+    const payload = normalizePhotosPayload(parsed, previousUpdatedAt);
     if (!payload) return { payload: null, summary: "", error: "无法解析相册内容", debugRawOutput: rawOutput };
     return {
       payload,
@@ -5108,7 +5110,7 @@ function parseChatBlockPayload(text: string): PhoneBlockParseResult {
   };
 }
 
-function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> | null {
+function normalizeChatPayload(payload: unknown, anchor?: string | Date): Partial<CheckPhoneChatPayload> | null {
   if (!payload || typeof payload !== "object") return null;
   const record = payload as Record<string, unknown>;
   const conversationSource = Array.isArray(record.supplementalConversations)
@@ -5147,7 +5149,9 @@ function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> 
     const direction = bubble.direction === "outgoing" ? "outgoing" : bubble.direction === "incoming" ? "incoming" : null;
     const authorLabel = allowAuthor && typeof bubble.authorLabel === "string" && bubble.authorLabel.trim() ? bubble.authorLabel.trim() : undefined;
     if (!text || !direction) return null;
-    return { id, text, timeLabel: timeLabel || "刚刚", direction, authorLabel };
+    // 模型经常吐「今天 21:14」「昨晚 23:08」这类相对时间，入库前统一折成绝对时间
+    const normalizedTimeLabel = formatFlexibleTimeAbsolute(timeLabel, anchor) || formatFlexibleTimeAbsolute("\u521a\u521a", anchor) || timeLabel || "刚刚";
+    return { id, text, timeLabel: normalizedTimeLabel, direction, authorLabel };
   };
 
   const conversations = conversationSource
@@ -5192,6 +5196,7 @@ function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> 
         typeof group.memberCountLabel === "string" && group.memberCountLabel.trim() ? group.memberCountLabel.trim() : "多人";
       const activityLabel =
         typeof group.activityLabel === "string" && group.activityLabel.trim() ? group.activityLabel.trim() : "最近活跃";
+      const normalizedActivityLabel = formatFlexibleTimeAbsolute(activityLabel, anchor) || activityLabel;
       const muted = group.muted === true;
       const messages = (Array.isArray(group.messages) ? group.messages : [])
         .map((entry, index) => { const message = normalizeBubble(entry, true); return message ? {...message, id: message.id || `${id}_message_${index}`} : null; })
@@ -5206,7 +5211,7 @@ function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> 
         timeLabel: lastMessage.timeLabel,
         muted,
         memberCountLabel,
-        activityLabel,
+        activityLabel: normalizedActivityLabel,
         messages: slicedMessages,
       };
     })
@@ -5238,7 +5243,7 @@ function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> 
           const replyToLabel =
             typeof comment.replyToLabel === "string" && comment.replyToLabel.trim() ? comment.replyToLabel.trim() : undefined;
           if (!commentId || !commentAuthor || !commentTime || !text) return null;
-          return { id: commentId, authorLabel: commentAuthor, timeLabel: commentTime, text, replyToLabel };
+          return { id: commentId, authorLabel: commentAuthor, timeLabel: formatFlexibleTimeAbsolute(commentTime, anchor) || commentTime, text, replyToLabel };
         })
         .filter(Boolean) as CheckPhoneChatPayload["momentsFeed"][number]["comments"];
       if (!id || !authorLabel || !timeLabel || !body) return null;
@@ -5246,7 +5251,7 @@ function normalizeChatPayload(payload: unknown): Partial<CheckPhoneChatPayload> 
         id,
         authorLabel,
         authorAccent,
-        timeLabel,
+        timeLabel: formatFlexibleTimeAbsolute(timeLabel, anchor) || timeLabel,
         body,
         mediaLabel,
         photoUrl,
@@ -5335,7 +5340,7 @@ export async function generateCheckPhoneChat(
       };
     }
     const { parsed } = parseChatBlockPayload(rawOutput);
-    const normalized = normalizeChatPayload(parsed);
+    const normalized = normalizeChatPayload(parsed, previousUpdatedAt);
     if (!normalized) {
       return {
         payload: realPayload,

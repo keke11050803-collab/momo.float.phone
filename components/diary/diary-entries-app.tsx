@@ -26,6 +26,7 @@ import {
 } from "@/lib/diary-entry-storage";
 import type { DiaryEntry, DiaryEntryBlock, DiaryEntryTimerSettings, DiaryEntryTrigger } from "@/lib/diary-entry-types";
 import { getThemeAssetDataUrl, saveThemeAssetFromBlob } from "@/lib/theme-storage";
+import { repairFontDataUrl, withFontMime } from "@/lib/font-asset";
 
 import { useDiaryPaperFont } from "./use-diary-paper-font";
 
@@ -161,7 +162,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     void getThemeAssetDataUrl(diaryFontAssetId).then((dataUrl) => {
       if (cancelled) return;
       if (dataUrl) {
-        setDiaryFontDataUrl(dataUrl);
+        setDiaryFontDataUrl(repairFontDataUrl(dataUrl));
         return;
       }
       saveDiaryEntryFontAssetId(null);
@@ -182,14 +183,17 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     if (!file) return;
 
     try {
-      const assetId = await saveThemeAssetFromBlob(file, "font");
+      // Windows Chrome 选 .ttf 时 file.type 往往是空串，存进去会变成
+      // application/octet-stream 的 data URL，@font-face 直接拒加载。
+      // 先按扩展名把 MIME 补对再存。
+      const assetId = await saveThemeAssetFromBlob(withFontMime(file, file.name), "font");
       const dataUrl = await getThemeAssetDataUrl(assetId);
       if (!dataUrl) {
         throw new Error("字体资源没有保存成功");
       }
       saveDiaryEntryFontAssetId(assetId);
       setDiaryFontAssetId(assetId);
-      setDiaryFontDataUrl(dataUrl);
+      setDiaryFontDataUrl(repairFontDataUrl(dataUrl));
       notify(`日记字体已上传：${file.name}`);
     } catch (error) {
       notify("日记字体上传失败：" + String(error));

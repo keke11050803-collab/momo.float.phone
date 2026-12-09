@@ -48,7 +48,13 @@ export async function retrieveMemoriesForPrompt(
                     score: cosineSimilarity(queryEmbedding, entry.embedding!),
                 }));
                 scored.sort((a, b) => b.score - a.score);
-                return fillByBudget(scored.map(s => s.entry), budget);
+                // 没向量的旧记忆不能直接丢掉：手动写入的历史、向量服务当时没配置时存的条目
+                // 全部没有向量，以前这段 filter 一过滤就把它们永久屏蔽了。
+                // 改成排在有向量的后面，按时间新→旧补位，预算用完就停。
+                const withoutEmbeddings = longTermEntries
+                    .filter(m => !m.embedding || m.embedding.length === 0)
+                    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                return fillByBudget([...scored.map(s => s.entry), ...withoutEmbeddings], budget);
             }
         }
     }

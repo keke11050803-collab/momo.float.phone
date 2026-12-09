@@ -673,6 +673,19 @@ function parseSegment(segment: string, parts: ParsedMessagePart[]) {
     parts.push({ content: segment });
 }
 
+/**
+ * 单独解析一段展示正文（不走 [状态栏]/[内心]/状态的整条流水线）。
+ * 用于引用气泡：引用规则一次性用 `(.+)` 吞下了整段回复，里面的
+ * [语音条:...] 等富媒体标签没被二次解析，会原样漏成文字。
+ */
+export function parsePlainContentParts(text: string): ParsedMessagePart[] {
+    const parts: ParsedMessagePart[] = [];
+    if (!text) return parts;
+    const segments = text.split(/\n\n+/).map(s => s.trim()).filter(Boolean);
+    for (const segment of segments) parseSegment(segment, parts);
+    return parts.filter(p => p.mediaType || !isInvisibleOrWhitespaceOnly(p.content));
+}
+
 // ── Main parser ──────────────────────────────────────────
 
 export function parseAIResponse(rawText: string, previousState: StateValue[]): ParsedAIResponse {

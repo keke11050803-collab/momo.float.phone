@@ -27,6 +27,7 @@ import { CardGrid, FeaturedCard, type CardItem, type FeaturedCardItem } from "./
 import { GlassIcon } from "./ui/glass-icon";
 import { Toggle } from "./ui/form";
 import { loadChatAppSettings, saveChatAppSettings } from "@/lib/chat-storage";
+import { isPerfLiteEnabled, setPerfLiteEnabled } from "@/lib/performance-mode";
 import { loadKeepAlive, saveKeepAlive } from "@/lib/weixin-storage";
 import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 
@@ -117,6 +118,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
     const [keepAlive, setKeepAlive] = useState(false);
+    const [perfLite, setPerfLite] = useState(false);
     // 角色电脑：施工中弹窗（返回 / 仍要看看）
     const pageBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -255,6 +257,13 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onNotice(next ? "已开启后台保活" : "已关闭后台保活");
     }, [onNotice]);
 
+    // 省电模式：关掉全站毛玻璃与装饰动画，低配手机明显更快
+    const handlePerfLiteChange = useCallback((next: boolean) => {
+        setPerfLite(next);
+        setPerfLiteEnabled(next);
+        onNotice(next ? "已开启省电模式（已关闭毛玻璃效果）" : "已关闭省电模式");
+    }, [onNotice]);
+
     const imageGenerationItem = SETTINGS_MENU.find(i => i.id === "imageGeneration")!;
     const imageGenerationFeaturedItem: FeaturedCardItem = {
         id: imageGenerationItem.id,
@@ -359,6 +368,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         setRoleplayDiscussionEnabled(settings.roleplayDiscussionEnabled === true);
         setCombinedFloatingTools(settings.combinedFloatingTools === true);
         setKeepAlive(loadKeepAlive());
+        setPerfLite(isPerfLiteEnabled());
     }, []);
 
     // Listen for mascot navigation mode (e.g. jump to worldbook/regex tab)
@@ -453,6 +463,16 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     <div className="card-featured-desc">切到后台时尽量保持网页运行，主动消息与轮询不中断</div>
                                 </div>
                                 <Toggle checked={keepAlive} onChange={handleKeepAliveChange} className="settings-toggle-control" />
+                            </div>
+                            <div className="app-card card-featured settings-toggle-card">
+                                <span className="card-icon card-icon-glass">
+                                    <GlassIcon name="theme-reset" />
+                                </span>
+                                <div className="card-featured-body">
+                                    <div className="card-featured-label">省电模式</div>
+                                    <div className="card-featured-desc">关闭全站毛玻璃与装饰动画，低配手机更流畅（会牺牲一点通透感）</div>
+                                </div>
+                                <Toggle checked={perfLite} onChange={handlePerfLiteChange} className="settings-toggle-control" />
                             </div>
                         </div>
                         {isAdmin ? (

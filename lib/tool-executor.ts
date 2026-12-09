@@ -26,7 +26,8 @@ import { characterWorkspace, agentComputerRequest, isAgentComputerConfigured } f
 import { AGENT_COMPUTER_CAPABILITY_ID, CALENDAR_MANAGEMENT_CAPABILITY_ID, LOCAL_DATA_LIBRARY_CAPABILITY_ID, MEMORY_WRITE_CAPABILITY_ID, MUSIC_CONTROL_CAPABILITY_ID, NOTE_WALL_CAPABILITY_ID, REALITY_BRIDGE_CAPABILITY_ID, SEND_FILE_CAPABILITY_ID, TIMED_WAKE_CAPABILITY_ID, TOOLBOX_MANAGEMENT_CAPABILITY_ID, getInternalCapability } from "./internal-capability-storage";
 import { bridgeConnection, loadBridgeDataItems, loadBridgeShortcutActions, readAllBridgeStateSnapshots, readBridgeStateSnapshot } from "./reality-bridge/storage";
 import { createShortcutCommand, deliverShortcutCommand, waitForShortcutCommand } from "./shortcut-command-client";
-import { loadMemoryEntriesByType, saveMemoryEntry } from "./memory-storage";
+import { loadMemoryEntriesByType, saveMemoryEntry, loadMemoryConfig } from "./memory-storage";
+import { generateEmbedding, resolveEmbeddingModel } from "./memory-embedding";
 import type { MemoryEntry } from "./memory-types";
 import { loadCharacters } from "./character-storage";
 import {
@@ -72,7 +73,7 @@ import {
     searchLocalDataRecords,
 } from "./local-data-fs";
 import { makeTimedWakeId, saveTimedWakeSchedule } from "./timed-wake-storage";
-import { resolveUserIdentity } from "./settings-storage";
+import { resolveUserIdentity, resolveAuxiliaryApiConfig } from "./settings-storage";
 import { attachAbortSignal, isAbortError, throwIfAborted } from "./abort-utils";
 import {
     deleteShortcutCommandMediaUrl,
@@ -3062,12 +3063,31 @@ async function persistMemoryWriteRequest(
     }
 
     const now = new Date().toISOString();
+
+    // 手动写记忆也要带向量：否则这条记忆永远进不了向量召回（memory-service 只给有
+    // embedding 的条目打分），用户在“向量召回”里拉滑块也拉不到它。
+    // 生成失败不能抦写入，向量只是锦上添花。
+    let embedding: number[] | undefined;
+    try {
+        const memoryConfig = loadMemoryConfig();
+        const embeddingApiConfig = memoryConfig.vectorRecallEnabled
+            ? resolveAuxiliaryApiConfig("embeddingApiConfigId")
+            : null;
+        if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
+            const generated = await generateEmbedding(request.content, embeddingApiConfig);
+            if (generated) embedding = generated;
+        }
+    } catch {
+        /* 向量服务挂了就写不带向量的记忆，不影响主流程 */
+    }
+
     const entry: MemoryEntry = {
         id: `mem_lt_manual_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         characterId: request.characterId,
         sourceApp: "chat",
         type: "long_term",
         content: request.content,
+        embedding,
         importance: request.importance,
         createdAt: now,
         updatedAt: now,
