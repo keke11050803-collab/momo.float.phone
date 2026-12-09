@@ -379,8 +379,18 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         return () => window.removeEventListener("chat-hide-tabbar", onHide);
     }, []);
 
-    // Wait for IndexedDB hydration before rendering
-    if (!dbReady) return null;
+    // Wait for IndexedDB hydration before rendering.
+    // 注意：这里不要 return null —— 空渲染会露出底下纯白的手机壳，就是「进聊天白一下」。
+    // 改成铺一块同主题底色的占位，hydration 完成后再换成真正的界面。
+    if (!dbReady) return (
+        <div
+            data-chat-inspection={inspectionControl ? "" : undefined}
+            data-chat-theme={!inspectionControl && nightMode ? "dark" : "light"}
+            className="chat-app absolute inset-0 flex flex-col overflow-hidden z-10"
+            style={{ backgroundColor: "var(--c-page-body-bg)", colorScheme: !inspectionControl && nightMode ? "dark" : "light" }}
+            aria-busy="true"
+        />
+    );
 
     return (
         <div

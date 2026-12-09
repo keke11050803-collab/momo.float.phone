@@ -6098,7 +6098,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // 这样缩小为悬浮窗时聊天页与通话组件可以同时挂载，通话状态（计时/字幕）不会丢失。
 
     const chatRoomBackgroundStyle = bgImageResolved ? {
-        backgroundColor: "#fff",
+        backgroundColor: "var(--c-page-body-bg, #fff)",
         backgroundImage: `url(${bgImageResolved})`,
         backgroundPosition: "center",
         backgroundSize: "cover",

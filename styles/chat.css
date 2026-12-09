@@ -52,7 +52,8 @@
 
 .chat-room-layer {
   z-index: 30;
-  background: #fff;
+  /* 用主题页面底色，夜间模式自动变深，避免进聊天时先闪一层纯白。 */
+  background: var(--c-page-body-bg, #fff);
   isolation: isolate;
 }
 
@@ -81,15 +82,6 @@
   left: 0;
   right: 0;
   z-index: 10;
-}
-
-/* 安卓键盘弹出时，desktop-shell 的 useAndroidCaretKeyboardLift 会给整块
-   .phone-shell-wrap 加 --mobile-keyboard-lift 上推量（见 styles/phone-shell.css）。
-   顶栏是 absolute 贴顶的，会跟着被推出可视区，看起来就是「一点输入框顶栏就没了」。
-   这里给顶栏和插件条做等量反向补偿：头部固定在原位，只有消息区和输入栏上移。 */
-.chat-app .chat-room-wrapper > .page-header,
-.chat-app .chat-room-wrapper .chat-plugin-header {
-  transform: translate3d(0, var(--mobile-keyboard-lift, 0px), 0);
 }
 
 /* 聊天插件 chat.header 坑位：头部与消息区都是 absolute 浮层，坑位必须自己定位，
@@ -3179,7 +3171,10 @@
   background: transparent !important;
 }
 .chat-room-wrapper[data-loading] {
-  opacity: 0;
+  /* 以前这里是 opacity:0：背景图从 IndexedDB 读出来之前整块透明，
+     露出的就是白底 + 一次淡入 = 「进聊天白一下」。
+     现在改成加载中也照常显示主题底色，图到了直接盖上去，不闪。 */
+  opacity: 1;
 }
 /* ── Voice message bubble ── */
 .voice-msg-bubble {
@@ -6530,7 +6525,7 @@
   padding: 11px 12px;
   border: 0;
   border-radius: 18px;
-  background: color-mix(in srgb, var(--c-surface) 88%, white 12%);
+  background: color-mix(in srgb, var(--c-panel) 88%, white 12%);
   color: var(--c-text);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
   backdrop-filter: blur(var(--ui-blur));
@@ -6565,8 +6560,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--c-primary) 16%, var(--c-surface));
-  color: var(--c-primary);
+  background: color-mix(in srgb, var(--c-text) 12%, var(--c-panel));
+  color: var(--c-text-title);
   font-size: calc(15px*var(--app-text-scale,1));
   font-weight: 700;
 }
@@ -6601,8 +6596,8 @@
 .chat-message-notice-action {
   flex-shrink: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--c-primary) 14%, transparent);
-  color: var(--c-primary);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
   padding: 6px 10px;
   font-size: calc(11px*var(--app-text-scale,1));
   font-weight: 700;
