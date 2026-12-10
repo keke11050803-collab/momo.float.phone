@@ -20,16 +20,21 @@ export function extractChatAutomation(text:string) {
   }).replace(/\[(?:强制开启线下剧情|已见面进入剧情|反查岗)[\s\S]*$/g,"").trim();
   return {text:clean,story,reverse};
 }
+const STORY_STRENGTH:Record<string,string> = {
+  low: "你只有在非常渴望立刻见到 TA、或者对话已经发展到非见不可的时候，才开线下剧情。",
+  medium: "你只要有明显的念头——想见面、想哄 TA、想给个惊喜——就可以开线下剧情。",
+  high: "你随时都能开线下剧情：想 TA、想抱 TA、吵架了怕失去 TA，都算理由。",
+};
 export function chatAutomationPrompt(session:ChatSession) {
   if(session.isGroup)return "";
   const story=resolveStoryAutomation(session),reverse=resolveReverseAutomation(session.contactId,reverseScope());
-  const strength={low:"保守，仅在明确、强烈而具体的意愿或现场确认时触发。",medium:"自然推进，有明确意愿或清楚的到场证据时触发。",high:"可以更积极主动推进；情绪强烈或确实很想见面时可以自己提出见面，但不能每轮重复触发，不能虚构用户已经到场或替用户决定行为。"}[story.intensity];
-  return ["【可选隐藏控制，只判断当前这轮与最近对话，不解释控制标记】",strength,
-    story.proactive&&"允许按人设主动带入剧情APP。只有满足下面任一条才触发：你在本轮对话里已经答应和用户见面，并且说清了时间与地点；用户明确说自己已到现场、已在门口或已见到你，需要你出现；你的设定本身就是会主动上门、主动靠近的类型；或者当前情绪已经无法只用文字承载、必须当面。确实决定开始当前线下互动时，回复末尾输出[强制开启线下剧情:具体地点与衔接场景]。普通未来邀约、假设、回忆、引用、别人到场都不算；同一次见面不必重复输出，但在新情境下可以再次主动。",
-    story.arrival&&"判断你和用户是否已经实际见面/处于同一现场。结合谁、地点、现在/过去/将来及前后文；用户说看到你到了、你确认到他门口或已进他的门，可以触发。仅出发/正在开车去、未来计划、假设、回忆、引用或别人到达不能触发。确认本次已见面后在回复末尾输出[已见面进入剧情:具体到场证据与地点]。",
+  const strength=STORY_STRENGTH[story.intensity]??STORY_STRENGTH.medium;
+  return ["【可选隐藏控制，只判断当前这轮与最近对话，不解释控制标记】",
+    story.proactive&&`【自主开启线下剧情能力】${strength}决定直接进入线下剧情时，在本次回复最后额外输出且只输出一次：[强制开启线下剧情:用一句话描述见面地点、行动和衔接场景]。该标记是隐藏控制指令，不要解释标记，也不要假装用户已经同意、替用户说话或替用户决定反应。同一次见面只开一次，别重复。`,
+    story.arrival&&"【已见面进入剧情能力】判断你和用户是否已经实际见面/处于同一现场，结合实际地点、时间与前后文。用户说看到你到了、你确认到他门口或已进他的门，就可以触发；只是出发、还在路上这种还没到的，不算。确认本次已见面后在回复末尾输出[已见面进入剧情:具体到场证据与地点]。",
     reverse.invitation&&"用户当前明确邀请你看他的手机时，按人设决定接受或拒绝。接受则在答复末尾加[反查岗:接受邀请]；拒绝不加。不要把用户拒绝/反问/引用别人邀请当成邀请。",
     reverse.proactive&&"允许你主动提出查看用户手机。只有本轮确实想现在查看时，在自己的自然话语后加[反查岗:主动提出]；泛泛讨论查岗不要触发。",
-    "以上标记各最多一次，正常答复不含代码解释；未开启的能力禁止使用。不要反复使用同一次见面或已接受的手机邀请。"
+    "以上标记各最多一次，正常答复不含代码解释；未开启的能力禁止使用。"
   ].filter(Boolean).join("\n");
 }
 
@@ -42,29 +47,29 @@ export function inferReverseIntent(sessionId:string,reply:string):"invitation"|"
   if(user&&explicitPhoneInvitation(user.content)&&(/(?:让我|给我|我来).{0,6}(?:看|查|翻)/.test(reply)||/^(?:好(?:的|啊|呀)?(?:[，。！!\s]|$)|可以|当然可以|行(?:啊)?(?:[，。！!\s]|$))/.test(reply)))return "invitation";
   if(/(?:我想|让我|我来).{0,5}(?:看|查|翻).{0,5}你的手机|把你的手机.{0,5}给我/.test(reply))return "proactive";
 }
-const LOCAL_ARRIVE = /(?:我(?:已经)?(?:到|回到?)(?:你)?(?:家|楼下|门口|这儿|这里)(?:了)?|我(?:已经)?在(?:你)?(?:家)?(?:门口|楼下|门外)(?:了)?|我(?:敲|按)(?:了)?(?:一下)?(?:门|门铃)|我上来了|我进(?:门|屋)了|我到了)/;
-const LOCAL_ROLE_ARRIVE = /(?:我(?:已经)?到(?:了)?(?:你家|你楼下|你门口|你这里)|我(?:已经)?在(?:你)?(?:家门口|门口|楼下)|开门(?:吧)?[，,、\s]|我按(?:了)?门铃)/;
-const LOCAL_NEGATIVE = /(?:还没|没到|别|不要|不想|不用|没空|明天|后天|下次|到时候|如果|假如|要是|昨天|上次|改天|开玩笑)/;
-/** 用户自己说了重话（分手 / 去找别人）→ 直接当极端情绪，不看冷却。 */
-const USER_HEAVY = /(?:我们(?:还是)?(?:分手|算了吧)|分手吧|别联系了|不想过了|你走吧|我们(?:结束|到此为止)|我(?:去|要|想)?找别人了|跟别人在一起|有别人了)/;
+/** 兜底：用户已经到现场 / 说了重话 / 角色自己已经到了。只当保险，正常靠提示词。 */
+const HEAVY_NEG = /(?:开玩笑|说着玩|说说而已|假设|如果|假如|要是|昨天|上次|前几天|别人|他说|她说|朋友说|电影|小说|台词|剧本|歌词)/;
+const HEAVY_WORD = /(?:分手|算了吧|我们完了|到此为止|别联系|再也不(?:理|找|见|联系)|不想过了|过不下去|你走吧|滚吧|别管我|不想理你|不要我了|不稀罕|拉黑|删了(?:你|我)|我走了|我不在|去找别人|找别人了|跟别人在一起|有别人了|喜欢上别人)/;
+const ARRIVE_NEG = /(?:还没|没到|别|不要|不用|不想|明天|后天|下次|到时候|如果|假如|要是|昨天|上次|改天|开玩笑|等你|等我|一会儿|等下|等会|晚点|马上出发|准备出发|出发了|出门了|在路|正在去|还在|快到了|要不要)/;
+const USER_ARRIVE = /(?:我(?:已经)?(?:到|回到?)(?:你)?(?:家|楼下|门口|这儿|这里)|我(?:已经)?在(?:你)?(?:家)?(?:门口|楼下|门外|外面|外边)|我(?:敲|按)(?:了)?(?:一下)?(?:门|门铃)|我上来了|我进(?:门|屋)|我在门口|我在楼下)/;
+const ROLE_ARRIVE = /(?:我(?:已经)?(?:到|在)(?:你)?(?:家)?(?:门口|楼下|门外|这儿)|我按了?门铃|我敲了?门|开门吧|我进来了|我在门外|我在你门口)/;
+const MOOD_NEG = /(?:开玩笑|说着玩|假设|如果|假如|要是|昨天|上次|别人|他说|她说|台词|剧本|小说|电影)/;
 /**
  * 本地判断「现在该进线下剧情了」。
- * 不再指望模型自己吐隐藏标记：用户明确说自己已经到门口 / 楼下 / 敲门，
- * 或者角色这边明确说自己已经到现场，就直接起。
+ * 不只等你下指令：你说到门口/说重话、或者角色自己说自己到了，都直接起。
  */
 export type StoryCue={kind:"proactive";description:string;urgent?:boolean};
 export function localStoryCue(sessionId:string):StoryCue|undefined {
   const messages=loadChatMessages(sessionId).filter(m=>["user","assistant"].includes(m.role)&&!m.isRetracted&&!m.mediaData?.reversePhoneOperationId);
   const user=[...messages].reverse().find(m=>m.role==="user");
-  if(user&&!LOCAL_NEGATIVE.test(user.content)&&USER_HEAVY.test(user.content)){
+  const last=[...messages].reverse().find(m=>m.role==="assistant");
+  if(user&&!HEAVY_NEG.test(user.content)&&HEAVY_WORD.test(user.content)){
     return {kind:"proactive",description:`用户说了重话（原话：${user.content.slice(0,80)}）`,urgent:true};
   }
-  if(user&&!LOCAL_NEGATIVE.test(user.content)&&LOCAL_ARRIVE.test(user.content)){
+  if(user&&!ARRIVE_NEG.test(user.content)&&USER_ARRIVE.test(user.content)){
     return {kind:"proactive",description:`用户已经在现场（原话：${user.content.slice(0,80)}）`,urgent:true};
   }
-  const last=[...messages].reverse().find(m=>m.role==="assistant");
-  const near=messages.slice(-6).some(m=>/(?:找你|见你|过来|来我家|去你家|等你|开门|见面|到楼下|楼下等)/.test(m.content));
-  if(last&&near&&!LOCAL_NEGATIVE.test(last.content)&&LOCAL_ROLE_ARRIVE.test(last.content)){
+  if(last&&!MOOD_NEG.test(last.content)&&!ARRIVE_NEG.test(last.content)&&ROLE_ARRIVE.test(last.content)){
     return {kind:"proactive",description:`角色已经到现场（原话：${last.content.slice(0,80)}）`,urgent:true};
   }
   return;
@@ -82,7 +87,7 @@ export function roleMoodCue(sessionId:string,intensity:"low"|"medium"|"high"="me
   const last=[...messages].reverse().find(m=>m.role==="assistant");
   const user=[...messages].reverse().find(m=>m.role==="user");
   if(!last)return;
-  if(user&&LOCAL_NEGATIVE.test(user.content))return;
+  if(user&&MOOD_NEG.test(user.content))return;
   const tail=last.content.slice(-400);
   if(EXTREME_MOOD.test(tail))return {kind:"proactive",description:`角色情绪强烈（原话：${last.content.slice(0,80)}）`,urgent:true};
   if(intensity==="low")return;
