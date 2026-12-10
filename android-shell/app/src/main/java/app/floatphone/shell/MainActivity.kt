@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -93,6 +94,14 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // 沉浸式全屏：内容铺到状态栏/导航栏底下，并把两条系统栏都藏起来，
         // 从屏幕边缘滑动时才临时浮现（BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE）。
+        // 挖孔屏：默认不允许画进顶部挖孔/刘海区域，全屏后那里会露出窗口底色（黑条）。
+        // 开启 SHORT_EDGES 后窗口延伸到挖孔区，页面可以铺满整屏。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         hideSystemBars()
         // 音量键默认调媒体流：WebView 里的语音条/TTS 都走媒体流播放，
