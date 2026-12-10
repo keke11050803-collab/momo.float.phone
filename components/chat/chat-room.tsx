@@ -13,7 +13,7 @@ import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBloc
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
 import dynamic from "next/dynamic";
-import { chatAutomationPrompt, extractChatAutomation, resolveStoryAutomation, confirmedArrival, claimStoryEpisode, releaseStoryEpisode, rearmStoryAfterDeparture, createDialogueReverse, inferReverseIntent } from "@/lib/chat-automation";
+import { chatAutomationPrompt, extractChatAutomation, resolveStoryAutomation, confirmedArrival, localStoryCue, roleMoodCue, claimStoryEpisode, releaseStoryEpisode, rearmStoryAfterDeparture, createDialogueReverse, inferReverseIntent } from "@/lib/chat-automation";
 import { reversePhoneBusy } from "@/lib/reverse-phone-automation";
 import { reverseScope } from "@/lib/reverse-phone-storage";
 import { REVERSE_OPEN_EVENT, type ReverseChatControl } from "@/lib/reverse-phone-types";
@@ -39,6 +39,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
+import { CHAT_BG_COLOR_EVENT, loadChatBackgroundColor } from "@/lib/chat-splash";
 
 import { CHARACTERS_UPDATED_EVENT, loadCharacters } from "@/lib/character-storage";
 import { Character } from "@/lib/character-types";
@@ -1286,7 +1287,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     const [forcedStoryTransition, setForcedStoryTransition] = useState(false);
     const forcedStoryLaunchingRef = useRef(false);
     const storyTransitionTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
-    const pendingStoryRef=useRef<{description:string;source:string;kind:"proactive"|"arrival"}|undefined>(undefined);
+    const pendingStoryRef=useRef<{description:string;source:string;kind:"proactive"|"arrival";urgent?:boolean}|undefined>(undefined);
     useEffect(()=>()=>{if(storyTransitionTimer.current)clearTimeout(storyTransitionTimer.current);},[]);
     const [chatAppSettingsRevision, setChatAppSettingsRevision] = useState(0);
 
@@ -1383,6 +1384,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     );
     const [bgImageResolved, setBgImageResolved] = useState<string | null>(null);
     const [bgLoading, setBgLoading] = useState(!!effectiveBackgroundImage);
+    const [chatBgColor, setChatBgColor] = useState(() => loadChatBackgroundColor());
+    useEffect(() => {
+        const sync = () => setChatBgColor(loadChatBackgroundColor());
+        window.addEventListener(CHAT_BG_COLOR_EVENT, sync);
+        return () => window.removeEventListener(CHAT_BG_COLOR_EVENT, sync);
+    }, []);
 
     const wrapperRef = useRef<HTMLDivElement>(null);
     const isIMessage = useMemo(
@@ -3017,13 +3024,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
     };
 
-    const launchForcedOfflineStory = async (description: string, source:string, kind:"proactive"|"arrival"="proactive") => {
+    const launchForcedOfflineStory = async (description: string, source:string, kind:"proactive"|"arrival"="proactive", urgent=false) => {
         const latestSession=loadChatSessions().find(item=>item.id===session.id)??session;
         if (inspection || session.isGroup || forcedStoryLaunchingRef.current || !resolveStoryAutomation(latestSession)[kind]) return;
         const scope=reverseScope();
         if((session.chatAccountId??null)!==scope.chatAccountId)return;
         try {
-            if(!(await claimStoryEpisode(session.id,source)))return;
+            if(!(await claimStoryEpisode(session.id,source,{force:urgent})))return;
             forcedStoryLaunchingRef.current = true;
             setForcedStoryTransition(true);
             storyTransitionTimer.current=setTimeout(()=>{
@@ -3056,20 +3063,24 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             await rearmStoryAfterDeparture(session.id);
             const storyOptions=resolveStoryAutomation(latestSession);
             const arrival=storyOptions.arrival?confirmedArrival(session.id):undefined;
-            const story=actions.story&&storyOptions[actions.story.kind]?actions.story:arrival?{kind:"arrival" as const,description:arrival}:undefined;
+            // 模型给了标记就用标记；没给的话本地判断一次，避免「角色嘴上说发了但门口没动」。
+            const story=actions.story&&storyOptions[actions.story.kind]?{kind:actions.story.kind,description:actions.story.description,urgent:false}
+                :arrival?{kind:"arrival" as const,description:arrival,urgent:true}
+                :storyOptions.proactive?(localStoryCue(session.id)??roleMoodCue(session.id,storyOptions.intensity))
+                :undefined;
             const reverseIntent=actions.reverse??inferReverseIntent(session.id,actions.text);
             if(reverseIntent&&!reversePhoneBusy(reverseScope())){
                 const record=await createDialogueReverse(latestSession,source,reverseIntent);
                 if(record){if(story)pendingStoryRef.current={...story,source};setReversePhone({resumeId:record.id,autoContinue:true});return;}
             }
-            if(story&&!reversePhone&&!reverseInvitation&&!reversePhoneBusy(reverseScope()))await launchForcedOfflineStory(story.description,source,story.kind);
+            if(story&&!reversePhone&&!reverseInvitation&&!reversePhoneBusy(reverseScope()))await launchForcedOfflineStory(story.description,source,story.kind,story.urgent);
         }catch(error){showChatToast(error instanceof Error?error.message:"自动操作未能启动，已保留聊天记录");}
     };
     const closeReversePhone = () => {
         const record=reversePhone?.resumeId?loadReverseSession(reversePhone.resumeId, false):undefined;
         setReversePhone(null);
         const pending=pendingStoryRef.current;pendingStoryRef.current=undefined;
-        if(pending&&record?.status==="completed")void launchForcedOfflineStory(pending.description,pending.source,pending.kind);
+        if(pending&&record?.status==="completed")void launchForcedOfflineStory(pending.description,pending.source,pending.kind,pending.urgent);
     };
 
     // Helper: Split AI response by \n\n into multiple messages (online chat mode)
@@ -6100,13 +6111,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // 单聊语音/视频通话改为在下方主返回内联渲染（而非提前 return），
     // 这样缩小为悬浮窗时聊天页与通话组件可以同时挂载，通话状态（计时/字幕）不会丢失。
 
-    const chatRoomBackgroundStyle = bgImageResolved ? {
-        backgroundColor: "var(--c-page-body-bg, #fff)",
-        backgroundImage: `url(${bgImageResolved})`,
-        backgroundPosition: "center",
-        backgroundSize: "cover",
-        backgroundRepeat: "no-repeat",
-    } : undefined;
+    const chatRoomBackgroundStyle = {
+        backgroundColor: chatBgColor,
+        "--chat-room-bg": chatBgColor,
+        ...(bgImageResolved ? {
+            backgroundImage: `url(${bgImageResolved})`,
+            backgroundPosition: "center",
+            backgroundSize: "cover",
+            backgroundRepeat: "no-repeat",
+        } : {}),
+    } as React.CSSProperties;
 
     return (
         <div

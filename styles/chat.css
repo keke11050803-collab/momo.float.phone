@@ -3157,7 +3157,7 @@
 /* ── Chat room wrapper ── */
 .chat-avatar-moments-btn { cursor: pointer; touch-action: manipulation; }
 .chat-room-wrapper {
-  background-color: var(--c-page-body-bg, #fff);
+  background-color: var(--chat-room-bg, var(--c-page-body-bg, #fff));
   transition: opacity 0.15s ease-in-out;
 }
 .chat-room-wrapper > .page-body {
@@ -3173,8 +3173,9 @@
 .chat-room-wrapper[data-loading] {
   /* 以前这里是 opacity:0：背景图从 IndexedDB 读出来之前整块透明，
      露出的就是白底 + 一次淡入 = 「进聊天白一下」。
-     现在改成加载中也照常显示主题底色，图到了直接盖上去，不闪。 */
+     现在加载中也直接铺深色底，图到了盖上去，不会再闪白。 */
   opacity: 1;
+  background-color: var(--chat-room-bg, #191b1e);
 }
 /* ── Voice message bubble ── */
 .voice-msg-bubble {
@@ -7457,44 +7458,3 @@
 
 .chat-quote-classic{display:flex;flex-direction:column;gap:6px;min-width:0;overflow-wrap:anywhere}.chat-quote-classic-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;padding:5px 9px;border-radius:6px;border-left:3px solid currentColor;background:#0001;font-size:.85em;opacity:.85;cursor:pointer}
 
-/* ── 聊天 App 开屏 ──
-   只有一层底色 + 一条加载条；只用 opacity / transform，
-   不加 backdrop-filter，不加 box-shadow。 */
-.chat-splash {
-  position: absolute;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  color: var(--c-primary, #3b82f6);
-  opacity: 1;
-  transition: opacity 240ms ease-out;
-}
-.chat-splash[data-leaving] {
-  opacity: 0;
-  pointer-events: none;
-}
-.chat-splash-track {
-  width: 104px;
-  height: 3px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: color-mix(in srgb, currentColor 20%, transparent);
-}
-.chat-splash-bar {
-  display: block;
-  height: 100%;
-  width: 38%;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: 0.75;
-  transform: translateX(-120%);
-  animation: chat-splash-slide 700ms ease-in-out infinite;
-}
-@keyframes chat-splash-slide {
-  0% { transform: translateX(-120%); }
-  100% { transform: translateX(300%); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-splash-bar { animation-duration: 1500ms; }
-}

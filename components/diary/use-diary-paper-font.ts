@@ -84,6 +84,22 @@ export function useDiaryPaperFont(dataUrl: string | null, scale: number, family 
     };
   }, [dataUrl, family]);
 
+  /**
+   * 同时把变量写到根节点。
+   * 日记详情弹层、portal 里的元素不在 <section class="diary-entry-app"> 里，
+   * 只靠 section 上的 inline 变量它们继承不到，字体就不会生效。
+   */
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (readyFamily) {
+      root.style.setProperty("--diary-entry-font-family", `"${readyFamily}", "NoteWall Ximai", var(--app-font-family)`);
+    } else {
+      root.style.removeProperty("--diary-entry-font-family");
+    }
+    return () => { root.style.removeProperty("--diary-entry-font-family"); };
+  }, [readyFamily]);
+
   return useMemo(
     () =>
       ({

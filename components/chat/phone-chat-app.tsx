@@ -27,7 +27,7 @@ import { reverseAllowedSessions } from "@/lib/reverse-phone-actions";
 import { resolveReversePermissions } from "@/lib/reverse-phone-storage";
 import { getCharacterWorldGroup } from "@/lib/character-world-storage";
 import { WalletPanel } from "./wallet-panel";
-import { preloadChatBackgrounds, resolveChatSplashBackground } from "@/lib/chat-splash";
+import { preloadChatBackgrounds } from "@/lib/chat-splash";
 
 type TabKey = "messages" | "contacts" | "feeds" | "me";
 
@@ -100,10 +100,6 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     // Cache all visited sessions so their ChatRoom stays mounted (hidden)
     const [visitedSessions, setVisitedSessions] = useState<Map<string, ChatSession>>(new Map());
     const [dbReady, setDbReady] = useState(false);
-    // 开屏层：盖住 hydration 白屏，同时预读聊天背景图
-    const [splashDone, setSplashDone] = useState(() => Boolean(inspectionControl));
-    const [splashLeaving, setSplashLeaving] = useState(false);
-    const splashBackground = useMemo(() => resolveChatSplashBackground(), []);
     const [inspectionRevision, setInspectionRevision] = useState(0);
     useEffect(() => {
         if (!inspectionControl) return;
@@ -167,24 +163,11 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         });
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // 开屏：至少停留约 0.45 秒，同时预读背景图；读完（或超时）后淡出。
+    // 进聊天 App 就把背景图预读好，进房间时直接命中缓存，不再闪一下。
     useEffect(() => {
-        if (inspectionControl) {
-            setSplashDone(true);
-            return;
-        }
-        if (!dbReady) return;
-        let cancelled = false;
-        const minDelay = new Promise<void>(resolve => { window.setTimeout(resolve, 420); });
-        Promise.all([preloadChatBackgrounds(), minDelay]).then(() => {
-            if (cancelled) return;
-            setSplashLeaving(true);
-            window.setTimeout(() => {
-                if (!cancelled) setSplashDone(true);
-            }, 240);
-        });
-        return () => { cancelled = true; };
-    }, [dbReady, Boolean(inspectionControl)]);
+        if (inspectionControl) return;
+        void preloadChatBackgrounds();
+    }, [Boolean(inspectionControl)]);
 
     // React to external session navigation (e.g., incoming call acceptance)
     // Only fires when initialSessionId CHANGES after mount (mount case handled by hydration above)
@@ -406,27 +389,14 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     // Wait for IndexedDB hydration before rendering.
     // 注意：这里不要 return null —— 空渲染会露出底下纯白的手机壳，就是「进聊天白一下」。
     // 改成铺一块同主题底色的占位，hydration 完成后再换成真正的界面。
-    const splashLayer = !inspectionControl && !splashDone ? (
-        <div
-            className="chat-splash"
-            data-leaving={splashLeaving ? "" : undefined}
-            style={{ backgroundColor: splashBackground }}
-            aria-hidden="true"
-        >
-            <div className="chat-splash-track"><span className="chat-splash-bar" /></div>
-        </div>
-    ) : null;
-
     if (!dbReady) return (
         <div
             data-chat-inspection={inspectionControl ? "" : undefined}
             data-chat-theme={!inspectionControl && nightMode ? "dark" : "light"}
             className="chat-app absolute inset-0 flex flex-col overflow-hidden z-10"
-            style={{ backgroundColor: "var(--c-page-body-bg)", colorScheme: !inspectionControl && nightMode ? "dark" : "light" }}
+            style={{ backgroundColor: "#191b1e", colorScheme: !inspectionControl && nightMode ? "dark" : "light" }}
             aria-busy="true"
-        >
-            {splashLayer}
-        </div>
+        />
     );
 
     return (
@@ -437,7 +407,6 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             {...(activeSession || activeMascot ? { "data-room-active": "" } : {})}
             {...(hideTabBar || contactProfileOpen ? { "data-tabbar-hidden": "" } : {})}
         >
-            {splashLayer}
             {/* Homepage appearance CSS is the lowest chat styling layer. */}
             {!inspectionControl && chatAppCSS && <SessionCustomCSS css={chatAppCSS} scope=".chat-app" priority />}
             {appearanceOpen && !inspectionControl && (

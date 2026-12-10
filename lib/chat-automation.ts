@@ -23,9 +23,9 @@ export function extractChatAutomation(text:string) {
 export function chatAutomationPrompt(session:ChatSession) {
   if(session.isGroup)return "";
   const story=resolveStoryAutomation(session),reverse=resolveReverseAutomation(session.contactId,reverseScope());
-  const strength={low:"保守，仅在明确、强烈而具体的意愿或现场确认时触发。",medium:"自然推进，有明确意愿或清楚的到场证据时触发。",high:"可以更积极主动推进，但不能每轮重复触发，不能虚构用户已经到场或替用户决定行为。"}[story.intensity];
+  const strength={low:"保守，仅在明确、强烈而具体的意愿或现场确认时触发。",medium:"自然推进，有明确意愿或清楚的到场证据时触发。",high:"可以更积极主动推进；情绪强烈或确实很想见面时可以自己提出见面，但不能每轮重复触发，不能虚构用户已经到场或替用户决定行为。"}[story.intensity];
   return ["【可选隐藏控制，只判断当前这轮与最近对话，不解释控制标记】",strength,
-    story.proactive&&"允许按人设主动带入剧情APP。只有满足下面任一条才触发：你在本轮对话里已经答应和用户见面，并且说清了时间与地点；用户明确说自己已到现场、已在门口或已见到你，需要你出现；你的设定本身就是会主动上门、主动靠近的类型；或者当前情绪已经无法只用文字承载、必须当面。确实决定开始当前线下互动时，回复末尾输出[强制开启线下剧情:具体地点与衔接场景]。普通未来邀约、假设、回忆、引用、别人到场都不算；同一段剧情只触发一次，同一地点不重复输出。",
+    story.proactive&&"允许按人设主动带入剧情APP。只有满足下面任一条才触发：你在本轮对话里已经答应和用户见面，并且说清了时间与地点；用户明确说自己已到现场、已在门口或已见到你，需要你出现；你的设定本身就是会主动上门、主动靠近的类型；或者当前情绪已经无法只用文字承载、必须当面。确实决定开始当前线下互动时，回复末尾输出[强制开启线下剧情:具体地点与衔接场景]。普通未来邀约、假设、回忆、引用、别人到场都不算；同一次见面不必重复输出，但在新情境下可以再次主动。",
     story.arrival&&"判断你和用户是否已经实际见面/处于同一现场。结合谁、地点、现在/过去/将来及前后文；用户说看到你到了、你确认到他门口或已进他的门，可以触发。仅出发/正在开车去、未来计划、假设、回忆、引用或别人到达不能触发。确认本次已见面后在回复末尾输出[已见面进入剧情:具体到场证据与地点]。",
     reverse.invitation&&"用户当前明确邀请你看他的手机时，按人设决定接受或拒绝。接受则在答复末尾加[反查岗:接受邀请]；拒绝不加。不要把用户拒绝/反问/引用别人邀请当成邀请。",
     reverse.proactive&&"允许你主动提出查看用户手机。只有本轮确实想现在查看时，在自己的自然话语后加[反查岗:主动提出]；泛泛讨论查岗不要触发。",
@@ -42,6 +42,54 @@ export function inferReverseIntent(sessionId:string,reply:string):"invitation"|"
   if(user&&explicitPhoneInvitation(user.content)&&(/(?:让我|给我|我来).{0,6}(?:看|查|翻)/.test(reply)||/^(?:好(?:的|啊|呀)?(?:[，。！!\s]|$)|可以|当然可以|行(?:啊)?(?:[，。！!\s]|$))/.test(reply)))return "invitation";
   if(/(?:我想|让我|我来).{0,5}(?:看|查|翻).{0,5}你的手机|把你的手机.{0,5}给我/.test(reply))return "proactive";
 }
+const LOCAL_ARRIVE = /(?:我(?:已经)?(?:到|回到?)(?:你)?(?:家|楼下|门口|这儿|这里)(?:了)?|我(?:已经)?在(?:你)?(?:家)?(?:门口|楼下|门外)(?:了)?|我(?:敲|按)(?:了)?(?:一下)?(?:门|门铃)|我上来了|我进(?:门|屋)了|我到了)/;
+const LOCAL_ROLE_ARRIVE = /(?:我(?:已经)?到(?:了)?(?:你家|你楼下|你门口|你这里)|我(?:已经)?在(?:你)?(?:家门口|门口|楼下)|开门(?:吧)?[，,、\s]|我按(?:了)?门铃)/;
+const LOCAL_NEGATIVE = /(?:还没|没到|别|不要|不想|不用|没空|明天|后天|下次|到时候|如果|假如|要是|昨天|上次|改天|开玩笑)/;
+/** 用户自己说了重话（分手 / 去找别人）→ 直接当极端情绪，不看冷却。 */
+const USER_HEAVY = /(?:我们(?:还是)?(?:分手|算了吧)|分手吧|别联系了|不想过了|你走吧|我们(?:结束|到此为止)|我(?:去|要|想)?找别人了|跟别人在一起|有别人了)/;
+/**
+ * 本地判断「现在该进线下剧情了」。
+ * 不再指望模型自己吐隐藏标记：用户明确说自己已经到门口 / 楼下 / 敲门，
+ * 或者角色这边明确说自己已经到现场，就直接起。
+ */
+export type StoryCue={kind:"proactive";description:string;urgent?:boolean};
+export function localStoryCue(sessionId:string):StoryCue|undefined {
+  const messages=loadChatMessages(sessionId).filter(m=>["user","assistant"].includes(m.role)&&!m.isRetracted&&!m.mediaData?.reversePhoneOperationId);
+  const user=[...messages].reverse().find(m=>m.role==="user");
+  if(user&&!LOCAL_NEGATIVE.test(user.content)&&USER_HEAVY.test(user.content)){
+    return {kind:"proactive",description:`用户说了重话（原话：${user.content.slice(0,80)}）`,urgent:true};
+  }
+  if(user&&!LOCAL_NEGATIVE.test(user.content)&&LOCAL_ARRIVE.test(user.content)){
+    return {kind:"proactive",description:`用户已经在现场（原话：${user.content.slice(0,80)}）`,urgent:true};
+  }
+  const last=[...messages].reverse().find(m=>m.role==="assistant");
+  const near=messages.slice(-6).some(m=>/(?:找你|见你|过来|来我家|去你家|等你|开门|见面|到楼下|楼下等)/.test(m.content));
+  if(last&&near&&!LOCAL_NEGATIVE.test(last.content)&&LOCAL_ROLE_ARRIVE.test(last.content)){
+    return {kind:"proactive",description:`角色已经到现场（原话：${last.content.slice(0,80)}）`,urgent:true};
+  }
+  return;
+}
+const EXTREME_MOOD = /(?:好想(?:立刻|马上|现在)?(?:见你|抱你|亲你)|现在就想要你|受不了了?|快疯了|要疯了|崩溃|哭(?:了|得|着)|喝(?:多|醉)了|不想一个人(?:待着|睡)?|一个人待不住|你现在(?:能|就)?过来|你(?:能|就)?过来(?:吗|吧|好不好|陪我)|我(?:去|来)找你|你在哪(?:儿|里)?|等你(?:到|过来)|见不到你)/;
+const MEDIUM_MOOD = /(?:想你|想见你|睡不着|睡不好|心情不好|心里(?:难受|空|慌)|好难受|好孤单|好寂寞|抱抱(?:我)?|想要你陪|陪陪我|别走)/;
+const SOFT_MOOD = /(?:见面|孤单|寂寞|无聊|一个人|陪我|抱|亲(?:你|亲)|喜欢你|爱你|舍不得|想(?:要)?见|你有空|在干嘛|睡了吗|你睡了吗)/;
+/**
+ * 情绪触发的线下剧情：角色自己「上头」了就想见面，不等用户下指令。
+ * 强度档位决定多容易触发：低只认极端情绪，中再加常见想念/低落，高再放宽。
+ * 极端情绪标记 urgent，可以无视冷却。
+ */
+export function roleMoodCue(sessionId:string,intensity:"low"|"medium"|"high"="medium"):StoryCue|undefined {
+  const messages=loadChatMessages(sessionId).filter(m=>["user","assistant"].includes(m.role)&&!m.isRetracted&&!m.mediaData?.reversePhoneOperationId);
+  const last=[...messages].reverse().find(m=>m.role==="assistant");
+  const user=[...messages].reverse().find(m=>m.role==="user");
+  if(!last)return;
+  if(user&&LOCAL_NEGATIVE.test(user.content))return;
+  const tail=last.content.slice(-400);
+  if(EXTREME_MOOD.test(tail))return {kind:"proactive",description:`角色情绪强烈（原话：${last.content.slice(0,80)}）`,urgent:true};
+  if(intensity==="low")return;
+  if(MEDIUM_MOOD.test(tail))return {kind:"proactive",description:`角色情绪上头（原话：${last.content.slice(0,80)}）`};
+  if(intensity==="high"&&SOFT_MOOD.test(last.content.slice(-300)))return {kind:"proactive",description:`角色主动想靠近（原话：${last.content.slice(0,80)}）`};
+  return;
+}
 export function confirmedArrival(sessionId:string):string|undefined {
   const messages=loadChatMessages(sessionId).filter(m=>["user","assistant"].includes(m.role)&&!m.isRetracted&&!m.mediaData?.reversePhoneOperationId);
   const user=[...messages].reverse().find(m=>m.role==="user"),last=[...messages].reverse().find(m=>m.role==="assistant");
@@ -53,14 +101,18 @@ export function confirmedArrival(sessionId:string):string|undefined {
     if(context)return last.content.slice(0,500);
   }
 }
-type Episode={source?:string;active?:boolean;lastDeparture?:string};
+type Episode={source?:string;active?:boolean;lastDeparture?:string;at?:number};
 const episodeKey=(sessionId:string)=>REVERSE_PREFIX+"story-episode:"+reverseScope().key+":"+sessionId;
-export async function claimStoryEpisode(sessionId:string,source:string) {
+/** 普通触发的冷却时间；明确指令或极端情绪（urgent）可无视。 */
+export const STORY_COOLDOWN_MS=5*60*1000;
+export async function claimStoryEpisode(sessionId:string,source:string,options?:{force?:boolean}) {
   let claimed=false;
+  const now=Date.now();
   await kvUpdatePersisted(episodeKey(sessionId),raw=>{
     const old=readReverseJson<Episode>(raw,{});
-    if(old.source===source||old.active)return raw!;
-    claimed=true;return JSON.stringify({...old,source,active:true});
+    if(old.source===source)return raw??"{}";
+    if(!options?.force&&old.at&&now-old.at<STORY_COOLDOWN_MS)return raw??"{}";
+    claimed=true;return JSON.stringify({...old,source,active:true,at:now});
   });return claimed;
 }
 export async function releaseStoryEpisode(sessionId:string,source?:string) {

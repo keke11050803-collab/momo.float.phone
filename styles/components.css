@@ -5326,6 +5326,12 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  /* 表头右栏只有 40px，三个按钮会溢出被 .page-shell 的 overflow:hidden 裁掉，
+     最后一个（设置）就看不见了。改成贴右绝对定位，整组完整显示。 */
+  position: absolute;
+  right: 14px;
+  z-index: 3;
+  flex-shrink: 0;
 }
 
 .memory-header-delete-btn {

@@ -65,9 +65,23 @@ export function loadSentShoppingGiftIds(): Set<string> {
   return sentIds;
 }
 
+/** 送过的礼物名（同一样东西只允许送一次，不管来自哪一单哪一件）。 */
+export function loadSentShoppingGiftNames(): Set<string> {
+  const names = new Set<string>();
+  for (const session of loadChatSessions()) {
+    for (const message of loadChatMessages(session.id)) {
+      if (message.mediaType !== "gift") continue;
+      const name = String(message.mediaData?.giftName || message.mediaData?.label || "").trim();
+      if (name) names.add(name);
+    }
+  }
+  return names;
+}
+
 export function loadDeliveredShoppingGifts(options: LoadShoppingGiftOptions = {}): ShoppingGiftCandidate[] {
   const nowMs = options.nowMs ?? Date.now();
   const sentIds = options.includeSent ? new Set<string>() : loadSentShoppingGiftIds();
+  const sentNames = options.includeSent ? new Set<string>() : loadSentShoppingGiftNames();
   const state = loadShoppingState();
   const gifts: ShoppingGiftCandidate[] = [];
 
@@ -76,6 +90,9 @@ export function loadDeliveredShoppingGifts(options: LoadShoppingGiftOptions = {}
     const deliveredEvent = getDeliveredEvent(order);
 
     order.items.forEach((item, itemIndex) => {
+      // 同一个商品名送过就整个不再出现（哪怕它是另一单买的另一件）。
+      const productName = (item.title || "").trim();
+      if (productName && sentNames.has(productName)) return;
       const quantity = parseGiftQuantity(item.quantityLabel);
       for (let unitIndex = 1; unitIndex <= quantity; unitIndex += 1) {
         const giftId = `${order.id}::${item.id || itemIndex}::${unitIndex}`;
