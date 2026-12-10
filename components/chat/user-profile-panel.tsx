@@ -34,7 +34,7 @@ import { loadChatContacts, resolveChatCharacterAvatar } from "@/lib/chat-storage
 import { loadCharacters } from "@/lib/character-storage";
 import { triggerImmediatePost } from "@/lib/moments-engine";
 import type { Character } from "@/lib/character-types";
-import { requestNotificationPermission } from "@/lib/browser-notification";
+import { isShellNotificationAvailable, requestNotificationPermission } from "@/lib/browser-notification";
 import { disableOfflinePush, enableOfflinePush, getOfflinePushState, isShellEnvironment, loadPushQuietHours, savePushQuietHours, sendTestOfflinePush, type OfflinePushState } from "@/lib/push-client";
 import { isPersonalPushCloudActive, setPersonalPushCloudScheduled } from "@/lib/personal-push-cloud";
 import { loadPushCloudScheduled, savePushCloudScheduled } from "@/lib/cloud-deploy-status";
@@ -143,6 +143,7 @@ function ProfileSettingsSliderItem({
 
 function readBrowserNotificationPermissionHint(): string {
     if (typeof window === "undefined") return "当前浏览器权限：未知（服务端渲染）";
+    if (isShellNotificationAvailable()) return "App 内通知：由小手机壳直接弹出系统通知";
     if (!("Notification" in window)) return "当前浏览器权限：不支持 Notification API";
     const permission = Notification.permission;
     const secureHint = window.isSecureContext ? "" : "；当前不是 HTTPS/安全上下文";
@@ -153,8 +154,9 @@ function readBrowserNotificationPermissionHint(): string {
 }
 
 function isBrowserNotificationGranted(): boolean {
-    return typeof window !== "undefined"
-        && "Notification" in window
+    if (typeof window === "undefined") return false;
+    if (isShellNotificationAvailable()) return true;
+    return "Notification" in window
         && Notification.permission === "granted";
 }
 

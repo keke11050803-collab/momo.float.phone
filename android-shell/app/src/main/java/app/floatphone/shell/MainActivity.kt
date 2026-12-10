@@ -3,6 +3,9 @@ package app.floatphone.shell
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,6 +27,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -249,6 +253,39 @@ class MainActivity : AppCompatActivity() {
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
+            }
+        }
+
+        /**
+         * 发系统通知。安卓 WebView 根本不实现网页 Notification API，
+         * 网页侧检测到壳环境就改走这个方法。
+         */
+        @JavascriptInterface
+        fun notify(title: String, body: String) {
+            runCatching {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channelId = "shell_web"
+                if (Build.VERSION.SDK_INT >= 26) {
+                    manager.createNotificationChannel(
+                        NotificationChannel(channelId, "网页通知", NotificationManager.IMPORTANCE_HIGH),
+                    )
+                }
+                val open = PendingIntent.getActivity(
+                    this@MainActivity, 0,
+                    Intent(this@MainActivity, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_IMMUTABLE,
+                )
+                val notification = NotificationCompat.Builder(this@MainActivity, channelId)
+                    .setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle(title.ifEmpty { "小手机" })
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .setContentIntent(open)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build()
+                manager.notify((System.currentTimeMillis() % 100000).toInt(), notification)
             }
         }
 

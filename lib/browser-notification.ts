@@ -5,17 +5,36 @@ import { loadChatAppSettings } from "./chat-storage";
 
 let _notifCounter = 0;
 
+/** 安卓壳暴露的原生桥（见 android-shell MainActivity.ShellBridge）。 */
+type ShellNotificationBridge = { notify?: (title: string, body: string) => void };
+
+function getShellBridge(): ShellNotificationBridge | null {
+    if (typeof window === "undefined") return null;
+    const shell = (window as unknown as { AndroidShell?: ShellNotificationBridge }).AndroidShell;
+    return shell && typeof shell.notify === "function" ? shell : null;
+}
+
+/** 是否运行在自带通知能力的安卓壳里。 */
+export function isShellNotificationAvailable(): boolean {
+    return getShellBridge() !== null;
+}
+
 /** Check if notifications are enabled in app settings. */
 export function isNotificationEnabled(): boolean {
     if (typeof window === "undefined") return false;
-    if (!("Notification" in window)) return false;
     const settings = loadChatAppSettings();
-    return settings.browserNotificationsEnabled === true && Notification.permission === "granted";
+    if (settings.browserNotificationsEnabled !== true) return false;
+    // 壳里没有 Notification API，但有原生桥，开关打开即可用。
+    if (getShellBridge()) return true;
+    if (!("Notification" in window)) return false;
+    return Notification.permission === "granted";
 }
 
 /** Request notification permission from the browser. Returns true if granted. */
 export async function requestNotificationPermission(): Promise<boolean> {
-    if (typeof window === "undefined" || !("Notification" in window)) return false;
+    if (typeof window === "undefined") return false;
+    if (getShellBridge()) return true;
+    if (!("Notification" in window)) return false;
     if (Notification.permission === "granted") return true;
     if (Notification.permission === "denied") return false;
 
@@ -69,6 +88,17 @@ export function sendBrowserNotification(
 ): void {
     if (!isNotificationEnabled()) return;
     if (!document.hidden) return;
+
+    // 安卓壳：WebView 没有 Notification API，直接调原生桥弹系统通知。
+    const shell = getShellBridge();
+    if (shell?.notify) {
+        try {
+            shell.notify(title, options?.body || "");
+        } catch {
+            /* 桥调用失败就静默放弃，不影响聊天主流程 */
+        }
+        return;
+    }
 
     const payload: NotificationOptions = {
         body: options?.body,
