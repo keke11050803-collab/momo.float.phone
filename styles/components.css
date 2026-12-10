@@ -1223,6 +1223,7 @@
   justify-content: flex-end;
   align-items: center;
   min-width: 40px;
+  width: max-content;
 }
 
 .page-body {
@@ -5324,6 +5325,7 @@
 .memory-header-actions {
   display: flex;
   align-items: center;
+  gap: 2px;
 }
 
 .memory-header-delete-btn {

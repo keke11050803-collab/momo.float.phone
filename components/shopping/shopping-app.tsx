@@ -27,6 +27,7 @@ import { CheckPhoneBilingualText, normalizeCheckPhoneText } from "@/components/c
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
 import { BlackMarketApp } from "@/components/shopping/black-market-app";
 import { ConfirmDialog } from "@/components/ui";
+import { ContentDialog } from "@/components/ui/modal";
 import { splitBilingualText } from "@/lib/bilingual-text";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
@@ -46,6 +47,7 @@ import {
   type ShoppingPaymentStatus,
 } from "@/lib/shopping-payment-request";
 import { createDefaultShoppingState, loadShoppingState, saveShoppingState, SHOPPING_STATE_UPDATED_EVENT } from "@/lib/shopping-storage";
+import { backfillShoppingGiftRecipients, setShoppingGiftRecipient } from "@/lib/shopping-gift-utils";
 import type { ShoppingCartItem, ShoppingCategory, ShoppingOrder, ShoppingProduct, ShoppingShippingEvent, ShoppingState } from "@/lib/shopping-types";
 import {
   formatWalletAmount,
@@ -357,6 +359,7 @@ function buildOrderFromCart(
     payerCharacterId?: string;
     payerCharacterName?: string;
     paymentRequestedAt?: string;
+    recipientName?: string;
   } = {},
 ): ShoppingOrder {
   const now = new Date();
@@ -378,6 +381,7 @@ function buildOrderFromCart(
     payerCharacterId: options.payerCharacterId,
     payerCharacterName: options.payerCharacterName,
     paymentRequestedAt: options.paymentRequestedAt,
+    recipientName: options.recipientName?.trim() || undefined,
     items: cartItems.map((item, index) => ({
       id: `${id}_item_${index + 1}`,
       title: item.title,
@@ -425,6 +429,9 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
   const [cartFeedback, setCartFeedback] = useState<ShoppingCartFeedback | null>(null);
   const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
   const [confirmCheckoutOpen, setConfirmCheckoutOpen] = useState(false);
+  const [checkoutRecipient, setCheckoutRecipient] = useState("");
+  const [giftRecipientEditor, setGiftRecipientEditor] = useState<{ itemId: string; unitIndex: number; giftId: string } | null>(null);
+  const [giftRecipientDraft, setGiftRecipientDraft] = useState("");
   const [paymentRequestOpen, setPaymentRequestOpen] = useState(false);
   const [paymentRequestTargets, setPaymentRequestTargets] = useState<Character[]>([]);
   const [selectedPaymentRequestTargetId, setSelectedPaymentRequestTargetId] = useState("");
@@ -468,6 +475,14 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
     };
     window.addEventListener(SHOPPING_STATE_UPDATED_EVENT, handleShoppingStateUpdated);
     return () => window.removeEventListener(SHOPPING_STATE_UPDATED_EVENT, handleShoppingStateUpdated);
+  }, []);
+
+  useEffect(() => {
+    // 把以前送过的礼物按件补写回订单；延后跑，避免打开购物 App 就卡一下
+    const timer = window.setTimeout(() => {
+      backfillShoppingGiftRecipients();
+    }, 600);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => () => {
@@ -847,6 +862,7 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
     const nextWalletState = loadWalletState();
     setWalletState(nextWalletState);
     setSelectedPaymentSourceId(WALLET_BALANCE_ACCOUNT_ID);
+    setCheckoutRecipient("");
     setPaymentError(null);
     setConfirmCheckoutOpen(true);
   }
@@ -922,9 +938,33 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
     setPaymentRequestError(null);
   }
 
+  function openGiftRecipientEditor(itemId: string, unitIndex: number, giftId: string, name: string) {
+    setGiftRecipientEditor({ itemId, unitIndex, giftId });
+    setGiftRecipientDraft(name);
+  }
+
+  function closeGiftRecipientEditor() {
+    setGiftRecipientEditor(null);
+    setGiftRecipientDraft("");
+  }
+
+  function saveGiftRecipientEditor() {
+    if (!giftRecipientEditor || !activeOrder) return;
+    setShoppingGiftRecipient({
+      orderId: activeOrder.id,
+      itemId: giftRecipientEditor.itemId,
+      unitIndex: giftRecipientEditor.unitIndex,
+      giftId: giftRecipientEditor.giftId || undefined,
+      recipientName: giftRecipientDraft,
+    });
+    closeGiftRecipientEditor();
+  }
+
   function handleCheckout() {
     if (state.cartItems.length === 0) return;
-    const order = buildOrderFromCart(state.cartItems, formatShoppingAmount(cartTotals.totalPayment), state.settings);
+    const order = buildOrderFromCart(state.cartItems, formatShoppingAmount(cartTotals.totalPayment), state.settings, {
+      recipientName: checkoutRecipient.trim() || undefined,
+    });
     const paymentSource = selectedPaymentSource;
     if (!paymentSource) {
       setPaymentError("请选择付款方式。");
@@ -1625,6 +1665,12 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
                   <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Merchant</span>
                   <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#222", fontWeight: 500 }}>{activeOrder.merchantLabel}</span>
                 </div>
+                {activeOrder.recipientName ? (
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                    <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Gift To</span>
+                    <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#ff6b00", fontWeight: 600 }}>{activeOrder.recipientName}</span>
+                  </div>
+                ) : null}
                 <div style={{ display: "flex", justifyContent: "space-between" }}>
                   <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Order Date</span>
                   <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#222", fontWeight: 500 }}>{activeOrder.timeLabel}</span>
@@ -1670,25 +1716,69 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
 
               <h3 style={{ fontSize: "calc(14px*var(--app-text-scale,1))", fontWeight: "bold", color: "#222", margin: "8px 0 0 0" }}>Items</h3>
               <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                {activeOrder.items.map(item => (
-                  <button
+                {activeOrder.items.map(item => {
+                  const unitCount = Math.max(1, parseShoppingQuantity(item.quantityLabel));
+                  const itemGifts = (activeOrder.giftRecipients ?? [])
+                    .filter(entry => entry.itemId === item.id)
+                    .slice()
+                    .sort((a, b) => a.unitIndex - b.unitIndex);
+                  const showUnitLabel = unitCount > 1 || itemGifts.length > 1;
+                  const usedUnits = new Set(itemGifts.map(entry => entry.unitIndex));
+                  let nextUnit = 0;
+                  for (let unit = 1; unit <= unitCount; unit += 1) {
+                    if (!usedUnits.has(unit)) { nextUnit = unit; break; }
+                  }
+                  return (
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => openProduct(item, { tagLabel: activeOrderShipping?.statusLabel ?? activeOrder.statusLabel })}
-                    style={{ background: "#fff", borderRadius: "16px", padding: "12px", display: "flex", alignItems: "flex-start", border: "none", boxShadow: "0 2px 10px rgba(0,0,0,0.02)", gap: "12px", textAlign: "left" }}
+                    style={{ background: "#fff", borderRadius: "16px", padding: "12px", boxShadow: "0 2px 10px rgba(0,0,0,0.02)", display: "flex", flexDirection: "column", gap: "10px" }}
                   >
-                    <div style={{ width: "60px", height: "60px", background: "#f5f5f5", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "calc(28px*var(--app-text-scale,1))", flexShrink: 0 }}>
-                      {item.previewIcon}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <strong style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", fontWeight: 600, display: "block", lineHeight: 1.32, overflow: "visible", whiteSpace: "normal" }}><CheckPhoneBilingualText text={item.title} tone="shopping" /></strong>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px" }}>
-                        <span style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", fontWeight: "bold" }}>{item.priceLabel}</span>
-                        <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#999" }}>x {parseShoppingQuantity(item.quantityLabel)}</span>
+                    <button
+                      type="button"
+                      onClick={() => openProduct(item, { tagLabel: activeOrderShipping?.statusLabel ?? activeOrder.statusLabel })}
+                      style={{ display: "flex", alignItems: "flex-start", width: "100%", border: "none", background: "transparent", padding: 0, gap: "12px", textAlign: "left" }}
+                    >
+                      <div style={{ width: "60px", height: "60px", background: "#f5f5f5", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "calc(28px*var(--app-text-scale,1))", flexShrink: 0 }}>
+                        {item.previewIcon}
                       </div>
-                    </div>
-                  </button>
-                ))}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <strong style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", fontWeight: 600, display: "block", lineHeight: 1.32, overflow: "visible", whiteSpace: "normal" }}><CheckPhoneBilingualText text={item.title} tone="shopping" /></strong>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px" }}>
+                          <span style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", fontWeight: "bold" }}>{item.priceLabel}</span>
+                          <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#999" }}>x {parseShoppingQuantity(item.quantityLabel)}</span>
+                        </div>
+                      </div>
+                    </button>
+                    {itemGifts.length > 0 || nextUnit > 0 ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                        {itemGifts.map(entry => (
+                          <div key={entry.giftId} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", background: "#fff7ed", borderRadius: "10px", padding: "6px 10px" }}>
+                            <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#b45309", fontWeight: 600 }}>
+                              🎁 {showUnitLabel ? `第 ${entry.unitIndex} 件 · ` : ""}送给 {entry.recipientName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openGiftRecipientEditor(item.id, entry.unitIndex, entry.giftId, entry.recipientName)}
+                              style={{ border: "none", background: "transparent", color: "#ff6b00", fontSize: "calc(11px*var(--app-text-scale,1))", fontWeight: 700, padding: 0, flexShrink: 0 }}
+                            >
+                              修改
+                            </button>
+                          </div>
+                        ))}
+                        {nextUnit > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => openGiftRecipientEditor(item.id, nextUnit, "", "")}
+                            style={{ alignSelf: "flex-start", border: "1px dashed #ffd0a8", background: "transparent", color: "#b45309", fontSize: "calc(11px*var(--app-text-scale,1))", fontWeight: 600, borderRadius: "999px", padding: "4px 10px" }}
+                          >
+                            + 标记送给谁
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                  );
+                })}
               </div>
 
               <div style={{ background: "#fff", borderRadius: "20px", padding: "20px", boxShadow: "0 4px 20px rgba(0,0,0,0.02)" }}>
@@ -1884,6 +1974,17 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
               <CreditCard size={24} color="#ff6b00" />
             </div>
 
+            <div style={{ marginBottom: "14px" }}>
+              <label style={{ display: "block", fontSize: "calc(11px*var(--app-text-scale,1))", color: "#777", fontWeight: 700, marginBottom: "6px" }}>赠送给谁（选填）</label>
+              <input
+                value={checkoutRecipient}
+                onChange={event => setCheckoutRecipient(event.target.value)}
+                placeholder="填角色或朋友的名字，不填就是自己用"
+                maxLength={24}
+                style={{ width: "100%", height: "40px", border: "1px solid #eee", borderRadius: "14px", padding: "0 12px", fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", background: "#fff", outline: "none" }}
+              />
+            </div>
+
             <div style={{ display: "flex", flexDirection: "column", gap: "10px", maxHeight: "42vh", overflowY: "auto", paddingRight: "2px" }}>
               {[
                 {
@@ -2051,6 +2152,26 @@ export function ShoppingApp({ onClose, visible = true, onIdle, onBusyChange }: S
             </div>
           </div>
         </div>
+      )}
+
+      {giftRecipientEditor && (
+        <ContentDialog
+          title="这件送给谁"
+          confirmLabel="保存"
+          cancelLabel="取消"
+          onCancel={closeGiftRecipientEditor}
+          onConfirm={saveGiftRecipientEditor}
+        >
+          <input
+            autoFocus
+            value={giftRecipientDraft}
+            onChange={event => setGiftRecipientDraft(event.target.value)}
+            placeholder="填角色或朋友的名字"
+            maxLength={24}
+            style={{ width: "100%", height: "40px", border: "1px solid #eee", borderRadius: "14px", padding: "0 12px", fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", background: "#fff", outline: "none" }}
+          />
+          <p style={{ margin: "8px 0 0 0", fontSize: "calc(11px*var(--app-text-scale,1))", color: "#999" }}>名字留空保存，这件就改回自己用。</p>
+        </ContentDialog>
       )}
 
       {deleteOrderId&&<ConfirmDialog title="删除这条订单？" message="移除本地订单记录，已有付款流水保留。" confirmLabel="删除订单" onCancel={()=>setDeleteOrderId(null)} onConfirm={()=>{persist(current=>({...current,orders:current.orders.filter(order=>order.id!==deleteOrderId)}));setSelectedOrderId(null);setDeleteOrderId(null);}}/>}

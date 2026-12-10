@@ -128,7 +128,7 @@ import { applyEditOutputRegex } from "@/lib/llm-prompt-assembler";
 import { MacroEngine } from "@/lib/macro-engine";
 import { kvGet, kvSet, registerKvMigration } from "@/lib/kv-db";
 import { downloadFile } from "@/lib/download-utils";
-import { loadDeliveredShoppingGifts, type ShoppingGiftCandidate } from "@/lib/shopping-gift-utils";
+import { loadDeliveredShoppingGifts, markShoppingGiftRecipient, type ShoppingGiftCandidate } from "@/lib/shopping-gift-utils";
 import { payWithWalletBalance } from "@/lib/wallet-storage";
 import { addStoryFavorite } from "@/lib/favorites-storage";
 import type { ChatMessage, ChatSession } from "@/lib/chat-storage";
@@ -2929,6 +2929,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
                   giftSentAt: new Date().toISOString(), senderName: userIdentity?.name || "用户",
                   ...(recipient ? { recipientId: recipient.id, recipientName: recipient.name } : {}),
                 }, `向${recipient?.name || currentCharacter?.name || "对方"}送出礼物：${gift.productName}`);
+                markShoppingGiftRecipient(gift, recipient?.name || currentCharacter?.name);
               }} /> : null}
             </div>
           ) : null}

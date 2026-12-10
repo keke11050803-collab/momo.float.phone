@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, type RefObject } from "react";
+import { PERF_LITE_CLASS } from "@/lib/performance-mode";
 
 const controls = '.imessage-header-button,.imessage-contact-name,.chat-plus-toggle,.chat-monologue-heart,.imessage-quote-compose-close,.chat-voice-message-btn';
 const bubbles = '.chat-bubble-role-assistant[data-media-type="text"],.chat-stream-bubble,.chat-bubble-role-assistant[data-media-type="audio"],.chat-quote-message-assistant .chat-quote-reply';
@@ -27,8 +28,12 @@ export function useGlassContrast(root: RefObject<HTMLDivElement|null>, backgroun
         let sample:{pixels:Uint8ClampedArray;width:number;height:number}|undefined;
         const touched=new Set<HTMLElement>(),lastLight=new WeakMap<HTMLElement,boolean>();
         const set=(node:HTMLElement,key:string,value:string)=>{touched.add(node);if(node.style.getPropertyValue(key)!==value)node.style.setProperty(key,value)};
+        // 省电模式：这类每帧式的取色与行内改样式全部停掉，只留基础配色。
+        const lite=()=>{try{return document.documentElement.classList.contains(PERF_LITE_CLASS)}catch{return false}};
+        const clearAll=()=>{for(const node of touched)for(const key of properties)node.style.removeProperty(key);touched.clear()};
         const update=()=>{
             timer=undefined;if(stopped)return;
+            if(lite()){clearAll();return;}
             const rect=host.getBoundingClientRect();if(!rect.width||!rect.height)return;
             for(const node of touched)if(!host.contains(node)){for(const key of properties)node.style.removeProperty(key);touched.delete(node)}
             for(const node of host.querySelectorAll<HTMLElement>(`${controls},${bubbles},${menus},.chat-input-bar[data-imessage-private]`)){
@@ -64,7 +69,10 @@ export function useGlassContrast(root: RefObject<HTMLDivElement|null>, backgroun
         }
         const resize=new ResizeObserver(schedule);resize.observe(host);
         const mutation=new MutationObserver(schedule);mutation.observe(host,{childList:true,subtree:true});
-        host.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);schedule();
-        return ()=>{stopped=true;if(timer)clearTimeout(timer);resize.disconnect();mutation.disconnect();host.removeEventListener('scroll',schedule,true);window.removeEventListener('resize',schedule);if(image)image.onload=image.onerror=null;for(const node of touched)for(const key of properties)node.style.removeProperty(key)};
+        // 滚动期间一次都不算：等滑停 180ms 再算一次，滑动不掉帧。
+        let scrollIdle:ReturnType<typeof setTimeout>|undefined;
+        const onScroll=()=>{if(stopped)return;if(scrollIdle)clearTimeout(scrollIdle);scrollIdle=setTimeout(()=>{scrollIdle=undefined;schedule()},180)};
+        host.addEventListener('scroll',onScroll,true);window.addEventListener('resize',schedule);schedule();
+        return ()=>{stopped=true;if(timer)clearTimeout(timer);if(scrollIdle)clearTimeout(scrollIdle);resize.disconnect();mutation.disconnect();host.removeEventListener('scroll',onScroll,true);window.removeEventListener('resize',schedule);if(image)image.onload=image.onerror=null;clearAll()};
     },[root,background,enabled,dark]);
 }

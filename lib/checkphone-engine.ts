@@ -1,4 +1,5 @@
 import { loadCharacters } from "./character-storage";
+import { buildRealShoppingGiftPromptSummary } from "./checkphone-real-shopping";
 import { normalizeBilingualTextInput, splitBilingualText } from "./bilingual-text";
 import { previewMessagesForApi, sendLLMRequest } from "./chat-engine";
 import { getChatMessagePreview, loadChatMessages, loadChatSessions, type ChatMessage, type ChatSession } from "./chat-storage";
@@ -819,7 +820,8 @@ function formatSnapshotSummary(payload: unknown): string {
             const order = item as Record<string, unknown>;
             const summary = typeof order.summary === "string" ? order.summary.trim() : "";
             const statusLabel = typeof order.statusLabel === "string" ? order.statusLabel.trim() : "";
-            return [summary, statusLabel].filter(Boolean).join(" · ");
+            const recipientName = typeof order.recipientName === "string" ? order.recipientName.trim() : "";
+            return [summary, recipientName ? `赠送给${recipientName}` : "", statusLabel].filter(Boolean).join(" · ");
           })
           .filter(Boolean)
           .slice(0, 3)
@@ -6239,8 +6241,12 @@ export async function generateCheckPhoneShopping(
   if (!apiConfig) return { payload: null, summary: "", error: "未找到可用的 API 配置", rawOutput: "" };
 
   try {
+    const characterName = loadCharacters().find((item) => item.id === characterId)?.name ?? "";
+    const realGiftSummary = buildRealShoppingGiftPromptSummary(characterName);
     const messages = await buildCheckPhoneAppMessages(characterId, "shopping", preset, worldBooks, regexes, {
-      snapshotSummary: previousPayload ? formatSnapshotSummary(previousPayload) : "",
+      snapshotSummary: [previousPayload ? formatSnapshotSummary(previousPayload) : "", realGiftSummary]
+        .filter(Boolean)
+        .join("\n\n"),
       lastRefreshAt: previousUpdatedAt ?? "",
     });
     const rawOutput = await sendLLMRequest(

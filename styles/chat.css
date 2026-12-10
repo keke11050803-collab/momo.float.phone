@@ -7456,3 +7456,45 @@
 .chat-history-selection { position: sticky; bottom: 0; z-index: 3; padding: 8px 0; background: var(--c-page-body-bg); }
 
 .chat-quote-classic{display:flex;flex-direction:column;gap:6px;min-width:0;overflow-wrap:anywhere}.chat-quote-classic-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;padding:5px 9px;border-radius:6px;border-left:3px solid currentColor;background:#0001;font-size:.85em;opacity:.85;cursor:pointer}
+
+/* ── 聊天 App 开屏 ──
+   只有一层底色 + 一条加载条；只用 opacity / transform，
+   不加 backdrop-filter，不加 box-shadow。 */
+.chat-splash {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  color: var(--c-primary, #3b82f6);
+  opacity: 1;
+  transition: opacity 240ms ease-out;
+}
+.chat-splash[data-leaving] {
+  opacity: 0;
+  pointer-events: none;
+}
+.chat-splash-track {
+  width: 104px;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.chat-splash-bar {
+  display: block;
+  height: 100%;
+  width: 38%;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.75;
+  transform: translateX(-120%);
+  animation: chat-splash-slide 700ms ease-in-out infinite;
+}
+@keyframes chat-splash-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-splash-bar { animation-duration: 1500ms; }
+}

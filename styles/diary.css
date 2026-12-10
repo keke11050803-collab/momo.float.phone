@@ -435,7 +435,7 @@
 }
 
 .diary-font-upload-mark {
-  font-family: var(--app-font-family);
+  font-family: var(--diary-entry-font-family, var(--app-font-family));
   font-size: calc(15px*var(--app-text-scale,1));
   font-weight: 500;
   line-height: 1;
@@ -723,7 +723,7 @@
   gap: 6px;
   margin-top: auto;
   padding-top: 18px;
-  font-size: calc(11px*var(--app-text-scale,1));
+  font-size: calc(11px*var(--app-text-scale,1)*var(--diary-entry-font-scale,1));
   line-height: 1.25;
   color: rgba(42, 39, 34, 0.56);
   text-align: right;
@@ -1262,7 +1262,7 @@
   align-items: center;
   gap: 6px;
   margin-top: 20px;
-  font-size: calc(14px*var(--app-text-scale,1));
+  font-size: calc(14px*var(--app-text-scale,1)*var(--diary-entry-font-scale,1));
   line-height: 1.25;
   color: rgba(42, 39, 34, 0.58);
   text-align: right;

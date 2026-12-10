@@ -17,6 +17,7 @@ import type {
   CheckPhoneSnapshot,
 } from "@/lib/checkphone-config";
 import { generateCheckPhoneShopping } from "@/lib/checkphone-engine";
+import { buildRealShoppingGiftOrders, mergeRealShoppingGiftOrders } from "@/lib/checkphone-real-shopping";
 import { clearPhoneSnapshot, loadPhoneSnapshot, savePhoneSnapshot } from "@/lib/checkphone-storage";
 import { splitBilingualText } from "@/lib/bilingual-text";
 
@@ -150,6 +151,10 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
       if (cancelled) return;
       setSnapshot(cached);
       setLoaded(true);
+      // 没生成过购物内容、但有真实礼物订单时，直接停在订单页
+      if (!cached && buildRealShoppingGiftOrders(character.name).length > 0) {
+        setSelectedTab("orders");
+      }
     })();
     return () => {
       cancelled = true;
@@ -208,7 +213,10 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
     setConfirmClearOpen(false);
   }
 
-  const payload = snapshot?.payload ?? null;
+  const payload = useMemo(
+    () => mergeRealShoppingGiftOrders(snapshot?.payload ?? null, character.name),
+    [snapshot, character.name],
+  );
   const activeOrder = useMemo(
     () => payload?.orders.find((order) => order.id === selectedOrderId) ?? null,
     [payload, selectedOrderId],
@@ -464,6 +472,11 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
                               <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#999", whiteSpace: "nowrap" }}>{order.items.length} items</span>
                             </div>
                             <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#888", marginTop: "4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{order.timeLabel}</span>
+                            {(order.giftRecipients ?? []).length > 0 ? (
+                              <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#b45309", fontWeight: 600, marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                🎁 送给 {Array.from(new Set((order.giftRecipients ?? []).map((entry) => entry.recipientName))).join("、")}
+                              </span>
+                            ) : null}
                           </div>
                           <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "baseline", lineHeight: 1 }}>
                             <strong style={{ fontSize: "calc(14px*var(--app-text-scale,1))", color: "#222", lineHeight: 1 }}>{order.totalLabel}</strong>
@@ -612,6 +625,12 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
                     <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Merchant</span>
                     <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#222", fontWeight: 500 }}>{activeOrder.merchantLabel}</span>
                   </div>
+                  {activeOrder.recipientName ? (
+                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                      <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Gift To</span>
+                      <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#ff6b00", fontWeight: 600 }}>{activeOrder.recipientName}</span>
+                    </div>
+                  ) : null}
                   <div style={{ display: "flex", justifyContent: "space-between" }}>
                     <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#999" }}>Order Date</span>
                     <span style={{ fontSize: "calc(12px*var(--app-text-scale,1))", color: "#222", fontWeight: 500 }}>{activeOrder.timeLabel}</span>
@@ -620,7 +639,14 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
 
                <h3 style={{ fontSize: "calc(14px*var(--app-text-scale,1))", fontWeight: "bold", color: "#222", margin: "8px 0 0 0" }}>Items</h3>
                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-                {activeOrder.items.map((item) => (
+                {activeOrder.items.map((item) => {
+                  const itemGifts = (activeOrder.giftRecipients ?? [])
+                    .filter((entry) => entry.itemId === item.id)
+                    .slice()
+                    .sort((a, b) => a.unitIndex - b.unitIndex);
+                  const unitCount = Number(item.quantityLabel?.replace(/[^0-9]/g, "")) || 1;
+                  const showUnitLabel = unitCount > 1 || itemGifts.length > 1;
+                  return (
                   <button
                     key={item.id}
                     type="button"
@@ -639,9 +665,15 @@ export function CheckPhoneShoppingPage({ character, onBack }: CheckPhoneShopping
                         <span style={{ fontSize: "calc(13px*var(--app-text-scale,1))", color: "#222", fontWeight: "bold" }}>{item.priceLabel}</span>
                         <span style={{ fontSize: "calc(11px*var(--app-text-scale,1))", color: "#999" }}>x {item.quantityLabel?.replace(/[^0-9]/g, "") || "1"}</span>
                       </div>
+                      {itemGifts.map((entry) => (
+                        <div key={entry.giftId} style={{ marginTop: "6px", fontSize: "calc(11px*var(--app-text-scale,1))", color: "#b45309", fontWeight: 600 }}>
+                          🎁 {showUnitLabel ? `第 ${entry.unitIndex} 件 · ` : ""}送给 {entry.recipientName}
+                        </div>
+                      ))}
                     </div>
                   </button>
-                ))}
+                  );
+                })}
                </div>
 
                {activeOrder.note ? (

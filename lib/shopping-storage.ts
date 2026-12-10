@@ -1,5 +1,6 @@
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import type { ShoppingCategory, ShoppingSearchResult, ShoppingShippingEvent, ShoppingState } from "./shopping-types";
+import type { CheckPhoneShoppingGiftRecipient } from "./checkphone-config";
 import { DEFAULT_SHOPPING_REFRESH_PROMPT, DEFAULT_SHOPPING_SEARCH_PROMPT, SHOPPING_RECOMMENDATION_CATEGORIES } from "./shopping-engine";
 
 const SHOPPING_STATE_KEY = "ai_phone_shopping_state_v1";
@@ -109,6 +110,23 @@ function normalizeShippingEvent(value: unknown): ShoppingShippingEvent | null {
   };
 }
 
+function normalizeGiftRecipient(value: unknown): CheckPhoneShoppingGiftRecipient | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const giftId = cleanText(record.giftId, 240);
+  const itemId = cleanText(record.itemId, 200);
+  const recipientName = cleanText(record.recipientName, 120);
+  if (!giftId || !itemId || !recipientName) return null;
+  const unitAmount = Number(record.unitIndex);
+  return {
+    giftId,
+    itemId,
+    unitIndex: Number.isFinite(unitAmount) && unitAmount >= 1 ? Math.round(unitAmount) : 1,
+    recipientName,
+    sentAt: cleanText(record.sentAt, 80) || undefined,
+  };
+}
+
 function normalizeOrder(value: unknown): ShoppingState["orders"][number] | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
@@ -148,6 +166,8 @@ function normalizeOrder(value: unknown): ShoppingState["orders"][number] | null 
     paymentRequestId: cleanText(record.paymentRequestId, 120) || undefined,
     payerCharacterId: cleanText(record.payerCharacterId, 120) || undefined,
     payerCharacterName: cleanText(record.payerCharacterName, 120) || undefined,
+    recipientName: cleanText(record.recipientName, 120) || undefined,
+    giftRecipients: normalizeArray(record.giftRecipients, normalizeGiftRecipient),
     paymentRequestedAt: cleanText(record.paymentRequestedAt, 80) || undefined,
     paymentDeclinedAt: cleanText(record.paymentDeclinedAt, 80) || undefined,
     characterPaidAt: cleanText(record.characterPaidAt, 80) || undefined,
@@ -222,7 +242,8 @@ export function loadShoppingState(): ShoppingState {
       searchResult: normalizeSearchResult(parsed.searchResult),
       savedItems: normalizeArray(parsed.savedItems, normalizeProduct).slice(0, 80),
       cartItems: normalizeArray(parsed.cartItems, normalizeCartItem).slice(0, 80),
-      orders: normalizeArray(parsed.orders, normalizeOrder).slice(0, 80),
+      // 订单永久保留（IndexedDB 存储，不受 localStorage 5MB 限制）
+      orders: normalizeArray(parsed.orders, normalizeOrder),
       settings: {
         refreshPrompt: normalizeRefreshPrompt(settingsRaw.refreshPrompt),
         searchPrompt: normalizeSearchPrompt(settingsRaw.searchPrompt),

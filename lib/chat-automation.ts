@@ -4,7 +4,7 @@ import { resolveReverseAutomation } from "./reverse-phone-automation";
 import { assertReverseScope, createReverseSession, readReverseJson, reverseScope, saveReverseSession, REVERSE_PREFIX } from "./reverse-phone-storage";
 
 export type StoryAutomation = { proactive: boolean; arrival: boolean; intensity: "low" | "medium" | "high" };
-export const DEFAULT_STORY_AUTOMATION: StoryAutomation = { proactive:false, arrival:false, intensity:"medium" };
+export const DEFAULT_STORY_AUTOMATION: StoryAutomation = { proactive:true, arrival:false, intensity:"medium" };
 export function resolveStoryAutomation(session?: Partial<ChatSession>): StoryAutomation {
   const global = loadChatAppSettings().storyAutomation;
   const value = { ...DEFAULT_STORY_AUTOMATION, ...global, ...(session?.allowForcedOfflineStory !== undefined ? { proactive:session.allowForcedOfflineStory } : {}), ...session?.storyAutomation };
@@ -25,7 +25,7 @@ export function chatAutomationPrompt(session:ChatSession) {
   const story=resolveStoryAutomation(session),reverse=resolveReverseAutomation(session.contactId,reverseScope());
   const strength={low:"保守，仅在明确、强烈而具体的意愿或现场确认时触发。",medium:"自然推进，有明确意愿或清楚的到场证据时触发。",high:"可以更积极主动推进，但不能每轮重复触发，不能虚构用户已经到场或替用户决定行为。"}[story.intensity];
   return ["【可选隐藏控制，只判断当前这轮与最近对话，不解释控制标记】",strength,
-    story.proactive&&"允许按人设主动带入剧情APP。确实决定开始当前线下互动时，回复末尾输出[强制开启线下剧情:具体地点与衔接场景]。普通未来邀约不用。",
+    story.proactive&&"允许按人设主动带入剧情APP。只有满足下面任一条才触发：你在本轮对话里已经答应和用户见面，并且说清了时间与地点；用户明确说自己已到现场、已在门口或已见到你，需要你出现；你的设定本身就是会主动上门、主动靠近的类型；或者当前情绪已经无法只用文字承载、必须当面。确实决定开始当前线下互动时，回复末尾输出[强制开启线下剧情:具体地点与衔接场景]。普通未来邀约、假设、回忆、引用、别人到场都不算；同一段剧情只触发一次，同一地点不重复输出。",
     story.arrival&&"判断你和用户是否已经实际见面/处于同一现场。结合谁、地点、现在/过去/将来及前后文；用户说看到你到了、你确认到他门口或已进他的门，可以触发。仅出发/正在开车去、未来计划、假设、回忆、引用或别人到达不能触发。确认本次已见面后在回复末尾输出[已见面进入剧情:具体到场证据与地点]。",
     reverse.invitation&&"用户当前明确邀请你看他的手机时，按人设决定接受或拒绝。接受则在答复末尾加[反查岗:接受邀请]；拒绝不加。不要把用户拒绝/反问/引用别人邀请当成邀请。",
     reverse.proactive&&"允许你主动提出查看用户手机。只有本轮确实想现在查看时，在自己的自然话语后加[反查岗:主动提出]；泛泛讨论查岗不要触发。",

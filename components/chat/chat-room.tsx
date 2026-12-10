@@ -79,7 +79,7 @@ import { formatChatUiTime } from "@/lib/chat-time";
 import { parseActionTags } from "@/lib/action-parser";
 import { kvGet, kvSet, kvRemove } from "@/lib/kv-db";
 import { creditWalletBalance, payWithWalletBalance } from "@/lib/wallet-storage";
-import { loadDeliveredShoppingGifts, type ShoppingGiftCandidate } from "@/lib/shopping-gift-utils";
+import { loadDeliveredShoppingGifts, markShoppingGiftRecipient, type ShoppingGiftCandidate } from "@/lib/shopping-gift-utils";
 import { settleShoppingPaymentRequest } from "@/lib/shopping-payment-request";
 import type { RegexConfig } from "@/lib/settings-types";
 import { MacroEngine } from "@/lib/macro-engine";
@@ -3938,7 +3938,10 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             senderName: userIdentity?.name || "你",
             ...(recipient ? { recipientId: recipient.id, recipientName: recipient.name } : {}),
         });
-        if (sent) showChatToast("礼物已送出");
+        if (sent) {
+            markShoppingGiftRecipient(gift, recipient?.name || character?.name);
+            showChatToast("礼物已送出");
+        }
         return sent;
     };
 

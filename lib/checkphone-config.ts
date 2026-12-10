@@ -300,6 +300,17 @@ export type CheckPhoneShoppingOrderItem = {
   tone: CheckPhoneShoppingTone;
 };
 
+/** 订单里某一件商品送给了谁。一件一份记录，互不覆盖。 */
+export type CheckPhoneShoppingGiftRecipient = {
+  /** 与礼物消息里的 shoppingGiftId 一致 */
+  giftId: string;
+  itemId: string;
+  /** 同一商品买了多件时，这是第几件（从 1 开始） */
+  unitIndex: number;
+  recipientName: string;
+  sentAt?: string;
+};
+
 export type CheckPhoneShoppingShippingStage = "ordered" | "shipped" | "delivering" | "delivered";
 
 export type CheckPhoneShoppingShippingEvent = {
@@ -327,6 +338,10 @@ export type CheckPhoneShoppingOrder = {
   paymentRequestId?: string;
   payerCharacterId?: string;
   payerCharacterName?: string;
+  /** 赠送对象（选填）；有值时说明这单是买给别人的。 */
+  recipientName?: string;
+  /** 每一件礼物各自的收礼人；一件一份，互不覆盖。 */
+  giftRecipients?: CheckPhoneShoppingGiftRecipient[];
   paymentRequestedAt?: string;
   paymentDeclinedAt?: string;
   characterPaidAt?: string;

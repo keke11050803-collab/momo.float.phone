@@ -9,6 +9,7 @@ import {
   Code2,
   Download,
   LayoutGrid,
+  MessageSquare,
   PaintBucket,
   Plus,
   RotateCcw,
@@ -69,6 +70,7 @@ import {
   THEME_PRESET_LIMIT,
   type ThemePreset,
 } from "@/lib/theme-preset-storage";
+import { CHAT_SPLASH_PRESETS, loadChatSplashColor, saveChatSplashColor } from "@/lib/chat-splash";
 
 type ThemeSection =
   | "menu"
@@ -78,6 +80,7 @@ type ThemeSection =
   | "widgets"
   | "case"
   | "text"
+  | "splash"
   | "css";
 
 type ThemeMenuItemSection = Exclude<ThemeSection, "menu"> | "presets" | "transfer" | "reset";
@@ -134,6 +137,10 @@ function IconText() {
   return <Type size={22} strokeWidth={1.75} />;
 }
 
+function IconSplash() {
+  return <MessageSquare size={22} strokeWidth={1.75} />;
+}
+
 function IconCode() {
   return <Code2 size={22} strokeWidth={1.75} />;
 }
@@ -166,6 +173,7 @@ const MENU_ITEMS: Array<{
   { section: "widgets", icon: IconWidgets, label: "桌面组件", desc: "小组件", color: BINDING_ACCENTS.voice, glow: `color-mix(in srgb, ${BINDING_ACCENTS.voice} 35%, transparent)`, glass: "widgets" },
   { section: "case", icon: IconCase, label: "状态栏", color: BINDING_ACCENTS.memory, glass: "status-bar" },
   { section: "text", icon: IconText, label: "文字", color: BINDING_ACCENTS.identity, glow: `color-mix(in srgb, ${BINDING_ACCENTS.identity} 35%, transparent)`, glass: "text" },
+  { section: "splash", icon: IconSplash, label: "聊天开场", desc: "开屏动画颜色", color: BINDING_ACCENTS.voice, glass: "voice" },
   { section: "css", icon: IconCode, label: "CSS 变量", desc: "自定义全局样式变量", color: BINDING_ACCENTS.embedding, glow: `color-mix(in srgb, ${BINDING_ACCENTS.embedding} 35%, transparent)`, glass: "css" },
   { section: "presets", icon: IconPresets, label: "主题预设", desc: "保存、切换与管理", color: BINDING_ACCENTS.preset, glow: `color-mix(in srgb, ${BINDING_ACCENTS.preset} 35%, transparent)`, glass: "theme-transfer" },
   { section: "transfer", icon: IconTransfer, label: "主题导入 / 导出", desc: "备份与迁移", color: BINDING_ACCENTS.api, glow: `color-mix(in srgb, ${BINDING_ACCENTS.api} 35%, transparent)`, glass: "theme-transfer" },
@@ -183,10 +191,11 @@ const SECTION_TITLES: Record<Exclude<ThemeSection, "menu">, string> = {
   widgets: "\u684C\u9762\u7EC4\u4EF6",
   case: "\u624B\u673A\u58F3",
   text: "\u6587\u5B57",
+  splash: "\u804A\u5929\u5F00\u573A",
   css: "CSS \u53D8\u91CF",
 };
 
-const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css"]);
+const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "splash", "css"]);
 
 function isThemeSection(value: string): value is ThemeSection {
   return THEME_SECTIONS.has(value);
@@ -441,6 +450,24 @@ export function PhoneThemeApp({
                     </span>
                   </button>
                 ))}
+                {(() => {
+                  const splashItem = MENU_ITEMS.find(i => i.section === "splash")!;
+                  return (
+                    <button
+                      className="menu-item"
+                      type="button"
+                      onClick={() => setSection("splash")}
+                    >
+                      <span className="card-icon card-icon-glass">
+                        <GlassIcon name={splashItem.glass} />
+                      </span>
+                      <span className="menu-label appearance-menu-item-label">{splashItem.label}</span>
+                      <span className="menu-right">
+                        <IconChevronRight />
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -543,6 +570,8 @@ export function PhoneThemeApp({
           <GlobalCSSPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
         ) : section === "icons" ? (
           <IconSkinPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
+        ) : section === "splash" ? (
+          <ChatSplashPage onNotice={onNotice} />
         ) : (
           <div className="flex-1 overflow-y-auto items-start justify-center flex">
             <p className="ts-14 text-[var(--c-icon)]">{"\u300C"}{SECTION_TITLES[section]}{"\u300D\u529F\u80FD\u5F00\u53D1\u4E2D\u2026"}</p>
@@ -993,6 +1022,90 @@ function PalettePresetPage({
           <span>应用</span>
         </button>
       </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════
+   Chat Splash Page（聊天 App 开屏颜色）
+   ══════════════════════════════════════════ */
+
+function ChatSplashPage({ onNotice }: { onNotice: (text: string) => void }) {
+  const [color, setColor] = useState<string>(() => loadChatSplashColor());
+
+  const pick = (value: string) => {
+    if (value === color) return;
+    setColor(value);
+    saveChatSplashColor(value);
+    onNotice(value ? "聊天开场颜色已保存" : "聊天开场已改为跟随主题");
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto px-4 pb-8 pt-1">
+      <p className="ts-13 leading-relaxed text-[var(--c-text)]">
+        点开聊天 App 时先铺这层颜色，同时把聊天背景图读好，进入角色聊天室就不会再闪一下。
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10, marginTop: 14 }}>
+        {CHAT_SPLASH_PRESETS.map(item => {
+          const active = color === item.value;
+          return (
+            <button
+              key={item.label}
+              type="button"
+              onClick={() => pick(item.value)}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 6,
+                padding: "10px 4px",
+                borderRadius: 14,
+                border: 0,
+                background: "transparent",
+                color: active ? "var(--c-primary)" : "var(--c-text)",
+                transition: "opacity 160ms ease",
+              }}
+            >
+              <span
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 12,
+                  display: "block",
+                  background: item.value || "linear-gradient(135deg, var(--c-primary), var(--c-page-body-bg))",
+                  border: active
+                    ? "2px solid var(--c-primary)"
+                    : "1px solid var(--c-card-border, rgba(0,0,0,0.12))",
+                }}
+              />
+              <span style={{ fontSize: 11 }}>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          marginTop: 18,
+          padding: "12px 14px",
+          borderRadius: 14,
+          background: "var(--c-card-bg)",
+        }}
+      >
+        <span className="ts-13 text-[var(--c-text)]">自定义颜色</span>
+        <input
+          type="color"
+          value={color || "#ffffff"}
+          onChange={event => pick(event.target.value)}
+          style={{ width: 44, height: 30, padding: 0, border: 0, borderRadius: 8, background: "transparent" }}
+        />
+      </label>
+      <p className="ts-11 leading-relaxed text-[var(--c-icon)]" style={{ marginTop: 12 }}>
+        开屏最短约 0.45 秒，背景图较大时最多 1.2 秒，读完自动淡出，不会一直卡着。
+      </p>
     </div>
   );
 }
