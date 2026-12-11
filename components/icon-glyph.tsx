@@ -40,6 +40,12 @@ import {
   mdiHammerWrench,
   mdiGlassCocktail,
   mdiStorefrontOutline,
+  mdiWallet,
+  mdiImageMultiple,
+  mdiNotebookOutline,
+  mdiCommentQuestionOutline,
+  mdiArchiveOutline,
+  mdiMapMarkerRadius,
 } from "@mdi/js";
 
 type IconGlyphProps = {
@@ -79,6 +85,12 @@ const MDI_PATHS: Record<IconId, string> = {
   characters: mdiAccount,
   dwelling: mdiHome,
   realitybridge: mdiBridge,
+  wallet: mdiWallet,
+  photowall: mdiImageMultiple,
+  memo_archive: mdiNotebookOutline,
+  anonymous_qa: mdiCommentQuestionOutline,
+  archive_room: mdiArchiveOutline,
+  life: mdiMapMarkerRadius,
 };
 
 export function IconGlyph({ id, className }: IconGlyphProps) {

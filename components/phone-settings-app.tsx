@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, createContext, type CSSProperties, type ReactNode } from "react";
-import { Activity, Check, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, SlidersHorizontal, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
+import { Activity, Bell, Boxes, CalendarClock, Check, Eye, Gauge, PhoneCall, Smartphone, ChevronRight, Clock, Database, FileText, Fingerprint, Globe, HardDrive, Image, Info, KeyRound, Laptop, Layers, LayoutGrid, Link2, Loader2, LogOut, MessagesSquare, MessageSquare, Mic, SlidersHorizontal, Timer, UserCircle, Wrench, X, CloudUpload } from "lucide-react";
 import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
@@ -15,10 +15,22 @@ import { RegexManager } from "./settings/regex-manager";
 import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
 import { AboutDeclaration } from "./settings/about-declaration";
+import { BackgroundEnhancementSettings } from "./settings/background-enhancement-settings";
+import { CallOverlaySettings } from "./settings/call-overlay-settings";
+import { DeviceCompatibilitySettings } from "./settings/device-compatibility-settings";
+import { PerceptionSettings } from "./perception/perception-settings";
+import { ScreenshotSettings } from "./screenshot/screenshot-settings";
+import { DeviceActionSettings } from "./device-action/device-action-settings";
+import { WidgetSettings } from "./widget/widget-settings";
+import { SystemCalendarSettings } from "./system-calendar/system-calendar-settings";
 import { BindingManager } from "./settings/binding-manager";
 import { WeixinSettings } from "./settings/weixin-settings";
 import { CloudServicesPage } from "./settings/cloud-services-setup";
 import { ToolboxSettings } from "./settings/toolbox-settings";
+import { PerformanceDiagnostics } from "./settings/performance-diagnostics";
+import { RuntimeDiagnostics } from "./settings/runtime-diagnostics";
+import { ModuleDiagnostics } from "./settings/module-diagnostics";
+import { PushSchedulePanel } from "./settings/push-schedule-panel";
 import { ModerationCenter } from "./settings/moderation-center";
 import { AgentComputerSettings } from "./settings/agent-computer-settings";
 import { fetchIsAdmin } from "@/lib/moderation-client";
@@ -27,7 +39,6 @@ import { CardGrid, FeaturedCard, type CardItem, type FeaturedCardItem } from "./
 import { GlassIcon } from "./ui/glass-icon";
 import { Toggle } from "./ui/form";
 import { loadChatAppSettings, saveChatAppSettings } from "@/lib/chat-storage";
-import { isPerfLiteEnabled, setPerfLiteEnabled } from "@/lib/performance-mode";
 import { loadKeepAlive, saveKeepAlive } from "@/lib/weixin-storage";
 import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 
@@ -58,7 +69,19 @@ type SubPage =
     | "toolbox"
     | "agentComputer"
     | "moderation"
-    | "about";
+    | "about"
+    | "callOverlay"
+    | "widget"
+    | "systemCalendar"
+    | "screenshot"
+    | "perception"
+    | "deviceAction"
+    | "backgroundEnhancement"
+    | "deviceCompatibility"
+    | "perfDiagnostics"
+    | "runtimeDiagnostics"
+    | "moduleDiagnostics"
+    | "pushSchedule";
 
 const SETTINGS_MENU = [
     { id: "api", icon: HardDrive, label: "API 设置", desc: "大模型接口", iconColor: BINDING_ACCENTS.api , glass: "api" },
@@ -75,6 +98,18 @@ const SETTINGS_MENU = [
     { id: "agentComputer", icon: Laptop, label: "角色电脑", desc: "云端小电脑（自部署）", iconColor: BINDING_ACCENTS.memory , glass: "agent-computer" },
     { id: "identity", icon: UserCircle, label: "用户身份", desc: "个人信息", iconColor: BINDING_ACCENTS.identity , glass: "identity" },
     { id: "about", icon: Info, label: "关于与声明", desc: "版本与协议", iconColor: BINDING_ACCENTS.memory , glass: "about" },
+    { id: "callOverlay", icon: PhoneCall, label: "通话浮层", desc: "来电窗口与样式", iconColor: CONTENT_APP_ACCENTS.chat , glass: "" },
+    { id: "widget", icon: LayoutGrid, label: "桌面小组件", desc: "TA 在桌面留的话", iconColor: BINDING_ACCENTS.memory , glass: "" },
+    { id: "systemCalendar", icon: CalendarClock, label: "系统日程", desc: "读写手机日历", iconColor: CONTENT_APP_ACCENTS.calendar , glass: "" },
+    { id: "screenshot", icon: Eye, label: "看屏幕与查岗", desc: "请求看屏、定时查岗", iconColor: BINDING_ACCENTS.voice , glass: "" },
+    { id: "perception", icon: Activity, label: "手机感知", desc: "她能读到什么", iconColor: BINDING_ACCENTS.api , glass: "" },
+    { id: "deviceAction", icon: Smartphone, label: "手机操作", desc: "闹钟、计时、媒体、开链接", iconColor: BINDING_ACCENTS.identity , glass: "" },
+    { id: "backgroundEnhancement", icon: Activity, label: "后台增强", desc: "保活与后台自检", iconColor: BINDING_ACCENTS.regex , glass: "" },
+    { id: "deviceCompatibility", icon: Smartphone, label: "设备兼容性", desc: "厂商适配与降级", iconColor: BINDING_ACCENTS.worldBook , glass: "" },
+    { id: "perfDiagnostics", icon: Gauge, label: "性能诊断", desc: "帧率、内存与耗时", iconColor: BINDING_ACCENTS.regex , glass: "" },
+    { id: "runtimeDiagnostics", icon: Timer, label: "运行时诊断", desc: "定时器与后台任务", iconColor: BINDING_ACCENTS.api , glass: "" },
+    { id: "moduleDiagnostics", icon: Boxes, label: "模块诊断", desc: "各模块加载状态", iconColor: BINDING_ACCENTS.memory , glass: "" },
+    { id: "pushSchedule", icon: Bell, label: "推送排期", desc: "主动消息发送时间表", iconColor: BINDING_ACCENTS.voice , glass: "" },
 ] as const;
 
 const realtimeIconStyle = {
@@ -118,7 +153,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
     const [floatingDockSheetOpen, setFloatingDockSheetOpen] = useState(false);
     const [keepAlive, setKeepAlive] = useState(false);
-    const [perfLite, setPerfLite] = useState(false);
     // 角色电脑：施工中弹窗（返回 / 仍要看看）
     const pageBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -257,13 +291,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onNotice(next ? "已开启后台保活" : "已关闭后台保活");
     }, [onNotice]);
 
-    // 省电模式：关掉全站毛玻璃与装饰动画，低配手机明显更快
-    const handlePerfLiteChange = useCallback((next: boolean) => {
-        setPerfLite(next);
-        setPerfLiteEnabled(next);
-        onNotice(next ? "已开启省电模式（已关闭毛玻璃效果）" : "已关闭省电模式");
-    }, [onNotice]);
-
     const imageGenerationItem = SETTINGS_MENU.find(i => i.id === "imageGeneration")!;
     const imageGenerationFeaturedItem: FeaturedCardItem = {
         id: imageGenerationItem.id,
@@ -339,6 +366,30 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                 return <UserIdentitySettings />;
             case "about":
                 return <AboutDeclaration />;
+            case "callOverlay":
+                return <CallOverlaySettings onNotice={onNotice} />;
+            case "widget":
+                return <WidgetSettings onNotice={onNotice} />;
+            case "systemCalendar":
+                return <SystemCalendarSettings onNotice={onNotice} />;
+            case "screenshot":
+                return <ScreenshotSettings onNotice={onNotice} />;
+            case "perception":
+                return <PerceptionSettings onNotice={onNotice} />;
+            case "deviceAction":
+                return <DeviceActionSettings onNotice={onNotice} />;
+            case "backgroundEnhancement":
+                return <BackgroundEnhancementSettings onNotice={onNotice} />;
+            case "deviceCompatibility":
+                return <DeviceCompatibilitySettings onNotice={onNotice} />;
+            case "perfDiagnostics":
+                return <PerformanceDiagnostics />;
+            case "runtimeDiagnostics":
+                return <RuntimeDiagnostics onNotice={onNotice} />;
+            case "moduleDiagnostics":
+                return <ModuleDiagnostics />;
+            case "pushSchedule":
+                return <PushSchedulePanel />;
             default:
                 return null;
         }
@@ -368,7 +419,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         setRoleplayDiscussionEnabled(settings.roleplayDiscussionEnabled === true);
         setCombinedFloatingTools(settings.combinedFloatingTools === true);
         setKeepAlive(loadKeepAlive());
-        setPerfLite(isPerfLiteEnabled());
     }, []);
 
     // Listen for mascot navigation mode (e.g. jump to worldbook/regex tab)
@@ -442,6 +492,22 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                 <FeaturedCard item={agentComputerFeaturedItem} />
                             </div>
                         </div>
+                        <div>
+                            <h3 className="settings-menu-section-title">Phone &amp; Device</h3>
+                            <div className="mt-[10px]">
+                                <CardGrid
+                                    items={SETTINGS_MENU.filter(item => ["callOverlay", "widget", "systemCalendar", "screenshot", "perception", "deviceAction", "backgroundEnhancement", "deviceCompatibility"].includes(item.id)).map(makeCardItem)}
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <h3 className="settings-menu-section-title">Diagnostics</h3>
+                            <div className="mt-[10px]">
+                                <CardGrid
+                                    items={SETTINGS_MENU.filter(item => ["perfDiagnostics", "runtimeDiagnostics", "moduleDiagnostics", "pushSchedule"].includes(item.id)).map(makeCardItem)}
+                                />
+                            </div>
+                        </div>
                         <div className="settings-realtime-section">
                             <h3 className="settings-menu-section-title">Runtime</h3>
                             <div className="app-card card-featured settings-toggle-card">
@@ -463,16 +529,6 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     <div className="card-featured-desc">切到后台时尽量保持网页运行，主动消息与轮询不中断</div>
                                 </div>
                                 <Toggle checked={keepAlive} onChange={handleKeepAliveChange} className="settings-toggle-control" />
-                            </div>
-                            <div className="app-card card-featured settings-toggle-card">
-                                <span className="card-icon card-icon-glass">
-                                    <GlassIcon name="theme-reset" />
-                                </span>
-                                <div className="card-featured-body">
-                                    <div className="card-featured-label">省电模式</div>
-                                    <div className="card-featured-desc">关闭全站毛玻璃与装饰动画，低配手机更流畅（会牺牲一点通透感）</div>
-                                </div>
-                                <Toggle checked={perfLite} onChange={handlePerfLiteChange} className="settings-toggle-control" />
                             </div>
                         </div>
                         {isAdmin ? (

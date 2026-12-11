@@ -253,7 +253,10 @@ export function scheduleFollowUp(sessionId: string, count: number, stateValues?:
     void armFollowUpBailout(sessionId, count, delaySec, fireAt);
 }
 
-export async function requestBackgroundChatReply(sessionId: string): Promise<{ ok: boolean; skipped?: string }> {
+export async function requestBackgroundChatReply(
+    sessionId: string,
+    options?: { ephemeralSystemNote?: string; channel?: string; appId?: string; appTags?: string[] },
+): Promise<{ ok: boolean; skipped?: string }> {
     if (backgroundReplyFiringSet.has(sessionId)) return { ok: false, skipped: "already_running" };
     const session = loadChatSessions().find(s => s.id === sessionId);
     if (!session) return { ok: false, skipped: "missing_session" };
@@ -272,7 +275,7 @@ export async function requestBackgroundChatReply(sessionId: string): Promise<{ o
                 session,
                 latestMessages,
                 undefined,
-                { signal: backgroundController.signal },
+                { signal: backgroundController.signal, appTags: options?.appTags },
             );
             const listeningRoundId = `background-${Date.now()}-${Math.random().toString(36).slice(2)}`;
             for (const reply of replies) {
@@ -294,7 +297,12 @@ export async function requestBackgroundChatReply(sessionId: string): Promise<{ o
         const rounds = await generateBackgroundCompletionRounds(
             session,
             latestMessages,
-            { appTags: ["chat", "text"], signal: backgroundController.signal },
+            {
+                appId: options?.appId,
+                appTags: options?.appTags ?? ["chat", "text"],
+                ephemeralSystemNote: options?.ephemeralSystemNote,
+                signal: backgroundController.signal,
+            },
         );
         if (isBackgroundGenerationCancelled(session.id)) return { ok: false, skipped: "cancelled" };
 

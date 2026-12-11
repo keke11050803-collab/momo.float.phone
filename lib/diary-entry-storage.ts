@@ -164,6 +164,154 @@ export function saveDiaryEntryFontScale(scale: number): void {
   kvSet(DIARY_ENTRY_FONT_SCALE_KEY, String(normalized));
 }
 
+// ── 手记字体库（多字体 + 每个角色独立选择）────────────────────
+// 以前全站只有一只自定义字体，换字体就是覆盖；现在改成「字体库 + 每个角色指定」。
+// 旧的那只字体会迁移进库里，但不会自动套回任何角色——默认就是默认字体。
+
+const DIARY_FONT_LIBRARY_KEY = "ai_phone_diary_entry_font_library_v1";
+const DIARY_FONT_BY_CHARACTER_KEY = "ai_phone_diary_entry_font_by_character_v1";
+const DIARY_FONT_LEGACY_MIGRATED_KEY = "ai_phone_diary_entry_font_legacy_migrated_v1";
+
+registerKvMigration(DIARY_FONT_LIBRARY_KEY);
+registerKvMigration(DIARY_FONT_BY_CHARACTER_KEY);
+registerKvMigration(DIARY_FONT_LEGACY_MIGRATED_KEY);
+
+export type DiaryFontRecord = {
+  id: string;
+  name: string;
+  assetId: string;
+  createdAt: string;
+};
+
+function normalizeFontRecord(raw: unknown): DiaryFontRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const id = cleanText(record.id, 80);
+  const assetId = cleanText(record.assetId, 200);
+  if (!id || !assetId) return null;
+  return {
+    id,
+    assetId,
+    name: cleanText(record.name, 40) || "我的字体",
+    createdAt: typeof record.createdAt === "string" ? record.createdAt : new Date().toISOString(),
+  };
+}
+
+export function loadDiaryFontLibrary(): DiaryFontRecord[] {
+  const raw = kvGet(DIARY_FONT_LIBRARY_KEY);
+  let list: DiaryFontRecord[] = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed.map(normalizeFontRecord).filter((item): item is DiaryFontRecord => Boolean(item));
+      }
+    } catch {
+      list = [];
+    }
+  }
+  // 老版本只有一个全局字体：收编进库里一条，只做一次。
+  if (!list.length && !kvGet(DIARY_FONT_LEGACY_MIGRATED_KEY)) {
+    const legacy = loadDiaryEntryFontAssetId();
+    if (legacy) {
+      list = [{ id: `legacy_${legacy}`, name: "我的字体", assetId: legacy, createdAt: new Date().toISOString() }];
+      kvSet(DIARY_FONT_LIBRARY_KEY, JSON.stringify(list));
+    }
+    kvSet(DIARY_FONT_LEGACY_MIGRATED_KEY, "1");
+  }
+  return list;
+}
+
+export function saveDiaryFontLibrary(list: DiaryFontRecord[]): void {
+  if (!list.length) {
+    kvRemove(DIARY_FONT_LIBRARY_KEY);
+    return;
+  }
+  kvSet(DIARY_FONT_LIBRARY_KEY, JSON.stringify(list));
+}
+
+export function loadDiaryFontSelection(): Record<string, string> {
+  const raw = kvGet(DIARY_FONT_BY_CHARACTER_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const map: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const characterId = cleanText(key, 120);
+      const fontId = cleanText(value, 80);
+      if (characterId && fontId) map[characterId] = fontId;
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export function saveDiaryFontSelection(map: Record<string, string>): void {
+  const entries = Object.entries(map).filter(([key, value]) => key && value);
+  if (!entries.length) {
+    kvRemove(DIARY_FONT_BY_CHARACTER_KEY);
+    return;
+  }
+  kvSet(DIARY_FONT_BY_CHARACTER_KEY, JSON.stringify(Object.fromEntries(entries)));
+}
+
+/** 设置某个角色的日记字体；传 null 表示回到默认字体。返回更新后的整张表。 */
+export function setCharacterDiaryFont(characterId: string, fontId: string | null): Record<string, string> {
+  const id = cleanText(characterId, 120);
+  const next = { ...loadDiaryFontSelection() };
+  if (!id) return next;
+  const font = cleanText(fontId, 80);
+  if (font) next[id] = font;
+  else delete next[id];
+  saveDiaryFontSelection(next);
+  return next;
+}
+
+/** 某个角色该用哪只字体资源；没指定就返回 null（用默认字体）。 */
+export function resolveDiaryFontAssetForCharacter(characterId: string | null | undefined): string | null {
+  const id = cleanText(characterId, 120);
+  if (!id) return null;
+  const fontId = loadDiaryFontSelection()[id];
+  if (!fontId) return null;
+  const record = loadDiaryFontLibrary().find(item => item.id === fontId);
+  return record?.assetId ?? null;
+}
+
+/** 从库里删掉一只字体：指向它的角色一并回默认，旧的全局字体键也清掉。 */
+export function removeDiaryFontFromLibrary(fontId: string): DiaryFontRecord[] {
+  const id = cleanText(fontId, 80);
+  const library = loadDiaryFontLibrary();
+  const target = library.find(item => item.id === id);
+  if (!target) return library;
+  const next = library.filter(item => item.id !== id);
+  saveDiaryFontLibrary(next);
+  const selection = loadDiaryFontSelection();
+  let changed = false;
+  for (const [characterId, value] of Object.entries(selection)) {
+    if (value === id) {
+      delete selection[characterId];
+      changed = true;
+    }
+  }
+  if (changed) saveDiaryFontSelection(selection);
+  if (loadDiaryEntryFontAssetId() === target.assetId) saveDiaryEntryFontAssetId(null);
+  return next;
+}
+
+export function addDiaryFontRecord(name: string, assetId: string): { record: DiaryFontRecord; library: DiaryFontRecord[] } {
+  const record: DiaryFontRecord = {
+    id: generateId("font"),
+    name: cleanText(name, 40) || "我的字体",
+    assetId: cleanText(assetId, 200),
+    createdAt: new Date().toISOString(),
+  };
+  const library = [...loadDiaryFontLibrary(), record];
+  saveDiaryFontLibrary(library);
+  return { record, library };
+}
+
 export function normalizeDiaryEntry(raw: unknown): DiaryEntry | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;

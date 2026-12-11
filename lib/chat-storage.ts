@@ -17,6 +17,7 @@ import { findUserAvatarChangeIntent, inferAvatarDecisionFromReply } from "./chat
 import { loadChatScope, resolveChatAccountUserIdentity } from "./chat-scope-storage";
 import type { Character } from "./character-types";
 import type { ChineseThinkingPromptLength } from "./chinese-thinking-prompt";
+import { resolveSessionCharacterIdentity } from "./character-id-contract";
 
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
 export const MAX_VISION_IMAGE_PROMPT_LIMIT = 20;
@@ -40,7 +41,9 @@ export type ChatContact = {
 export type ChatSession = {
     id: string;
     contactId: string;
-    /** 独立聊天小号作用域；缺省表示主号。 */
+    /** 历史数据里私聊可能直接存 Character.id，缺省按 contactId 反查。 */
+    characterId?: string;
+        /** 独立聊天小号作用域；缺省表示主号。 */
     chatAccountId?: string;
     userNickname?: string;
     lastMessageId?: string;
@@ -138,6 +141,8 @@ export type ChatMessage = {
     status: ChatMessageStatus;
     createdAt: string; // ISO date
     order?: number; // Stable per-session display order
+    /** 来源通道：现实桥导入、照片墙、生活场景等非普通聊天消息会标注。 */
+    channel?: ChatChannel;
     responseBatchId?: string; // Assistant raw-response batch id
     rawResponseText?: string; // Assistant raw response before parsing/splitting
     responseRoundId?: string; // Group-chat whole-round id shared across all bubbles in one assistant turn
@@ -167,12 +172,15 @@ export type ChatMessage = {
         | "group_admin_notice"
         | "media_file"
         | `plugin:${string}`; // 聊天插件自定义消息类型（由注册该 kind 的插件渲染气泡）
-    origin?: "chat" | "reading_discuss" | "custom_app" | "custom_app_background" | "story_floating_phone";
+    origin?: "chat" | "reading_discuss" | "custom_app" | "custom_app_background" | "story_floating_phone" | "call";
     mediaUrl?: string;
     mediaData?: {
         reversePhoneOperationId?: string;
         characterPhoneOperationId?: string;
         personalNoteReactionId?: string;
+        imageRefs?: string[];
+        callAudioRef?: string;    // 通话录音 / 通话语音的 media-store 引用
+        shortTermMemorySource?: string;
         reversePhoneActorId?: string;
         amount?: number;          // 红包/转账金额
         count?: number;           // 红包个数
@@ -260,6 +268,8 @@ export type ChatMessage = {
         xiaohongshuTone?: string;
         momentShare?: import("./chat-share").MomentShareSnapshot;
         callDuration?: string;    // 通话时长（如 05:23）
+        callStartMarker?: boolean; // 手动标的「通话开头」（右键菜单，救急用）
+        callEndMarker?: boolean;   // 手动标的「通话结尾」
         voiceDuration?: number;   // 语音条时长（秒）
         synthesizedFromText?: string; // 语音条当前音频对应的合成文本
         memoryContent?: string;   // 记忆写入内容
@@ -1528,12 +1538,14 @@ export function createToolExecutionId(): string {
 }
 
 export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "status"> & {
+    /** 稳定 ID：通知回复/匿名问答重复投递时用于幂等去重。 */
+    id?: string;
     status?: ChatMessageStatus;
     createdAt?: string;
 }): ChatMessage {
     let newMsg: ChatMessage = {
         ...msg,
-        id: createMessageId(),
+        id: msg.id || createMessageId(),
         createdAt: msg.createdAt || new Date().toISOString(),
         order: getNextMessageOrder(msg.sessionId),
         status: msg.status || "sent"
@@ -2705,4 +2717,29 @@ export function getLatestCharacterStateValues(
         });
 
     return candidates[0]?.stateValues || [];
+}
+
+export type ChatChannel =
+    | "chat"
+    | "group_chat"
+    | "offline"
+    | "call"
+    | "call_end"
+    | "story"
+    | "watch_together"
+    | "photo_wall"
+    | "custom_app"
+    | "weixin"
+    | "reality_bridge"
+    | "life_scene";
+
+/** 统一解析「私聊会话 → 角色 ID」，历史 contactId 可能是 ChatContact.id。 */
+export function resolveSessionCharacterId(
+    session: Pick<ChatSession, "contactId"> & Partial<Pick<ChatSession, "characterId" | "isGroup">>,
+): string | null {
+    return resolveSessionCharacterIdentity(
+        session,
+        loadChatContacts(),
+        new Set(loadCharacters().map(character => character.id)),
+    );
 }

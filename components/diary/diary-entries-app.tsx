@@ -14,15 +14,20 @@ import {
   DIARY_ENTRY_TIMER_SETTINGS_UPDATED_EVENT,
 } from "@/lib/diary-entry-timer-service";
 import {
+  addDiaryFontRecord,
   createDiaryEntry,
   deleteDiaryEntry,
   loadDiaryEntries,
-  loadDiaryEntryFontAssetId,
   loadDiaryEntryFontScale,
   loadDiaryEntryTimerSettings,
-  saveDiaryEntryFontAssetId,
+  loadDiaryFontLibrary,
+  loadDiaryFontSelection,
+  removeDiaryFontFromLibrary,
   saveDiaryEntryFontScale,
   saveDiaryEntryTimerSettings,
+  saveDiaryFontSelection,
+  setCharacterDiaryFont,
+  type DiaryFontRecord,
 } from "@/lib/diary-entry-storage";
 import type { DiaryEntry, DiaryEntryBlock, DiaryEntryTimerSettings, DiaryEntryTrigger } from "@/lib/diary-entry-types";
 import { getThemeAssetDataUrl, saveThemeAssetFromBlob } from "@/lib/theme-storage";
@@ -125,7 +130,8 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
   const [deleteCandidateEntry, setDeleteCandidateEntry] = useState<DiaryEntry | null>(null);
   const [activeCharacterId, setActiveCharacterId] = useState<string | null>(null);
   const [localGeneratingIds, setGeneratingCharacterIds] = useState<string[]>([]);
-  const [diaryFontAssetId, setDiaryFontAssetId] = useState<string | null>(() => loadDiaryEntryFontAssetId());
+  const [diaryFontLibrary, setDiaryFontLibrary] = useState<DiaryFontRecord[]>(() => loadDiaryFontLibrary());
+  const [characterFonts, setCharacterFonts] = useState<Record<string, string>>(() => loadDiaryFontSelection());
   const [diaryFontDataUrl, setDiaryFontDataUrl] = useState<string | null>(null);
   const [diaryFontScale, setDiaryFontScale] = useState<number>(() => loadDiaryEntryFontScale());
   // Merge in the module-level tracker so background generation (timer, or a
@@ -153,21 +159,29 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     setEntries(loadDiaryEntries());
   }, []);
 
+  // 当前打开的那本日记用哪只字体：没指定就用默认字体。
+  const activeFontId = activeCharacterId ? characterFonts[activeCharacterId] ?? null : null;
+  const activeFontRecord = useMemo(
+    () => (activeFontId ? diaryFontLibrary.find(item => item.id === activeFontId) ?? null : null),
+    [activeFontId, diaryFontLibrary],
+  );
+  const activeFontAssetId = activeFontRecord?.assetId ?? null;
+
   useEffect(() => {
-    if (!diaryFontAssetId) {
-      setDiaryFontDataUrl(null);
-      return;
-    }
+    setDiaryFontDataUrl(null);
+    if (!activeFontAssetId) return;
     let cancelled = false;
-    void getThemeAssetDataUrl(diaryFontAssetId).then((dataUrl) => {
+    void getThemeAssetDataUrl(activeFontAssetId).then((dataUrl) => {
       if (cancelled) return;
       if (dataUrl) {
         setDiaryFontDataUrl(repairFontDataUrl(dataUrl));
         return;
       }
-      saveDiaryEntryFontAssetId(null);
-      setDiaryFontAssetId(null);
-      setDiaryFontDataUrl(null);
+      // 字体资源没了：这只字体从库里摘掉，用它的角色自动回默认，不至于白字。
+      if (activeFontId) {
+        setDiaryFontLibrary(removeDiaryFontFromLibrary(activeFontId));
+        setCharacterFonts(loadDiaryFontSelection());
+      }
       notify("日记字体资源丢失，已恢复默认字体");
     }).catch(() => {
       if (cancelled) return;
@@ -175,7 +189,11 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
       notify("日记字体加载失败，暂时使用默认字体");
     });
     return () => { cancelled = true; };
-  }, [diaryFontAssetId, notify]);
+  }, [activeFontAssetId, activeFontId, notify]);
+
+  const applyFontToCharacter = useCallback((characterId: string, fontId: string | null) => {
+    setCharacterFonts(setCharacterDiaryFont(characterId, fontId));
+  }, []);
 
   const handleDiaryFontUpload = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -191,14 +209,19 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
       if (!dataUrl) {
         throw new Error("字体资源没有保存成功");
       }
-      saveDiaryEntryFontAssetId(assetId);
-      setDiaryFontAssetId(assetId);
-      setDiaryFontDataUrl(repairFontDataUrl(dataUrl));
-      notify(`日记字体已上传：${file.name}`);
+      // 导入只往库里加一条，不覆盖已有字体。
+      const baseName = file.name.replace(/\.(ttf|otf|woff2?)$/i, "").trim();
+      const { record, library } = addDiaryFontRecord(baseName || "我的字体", assetId);
+      setDiaryFontLibrary(library);
+      if (activeCharacterId) {
+        setCharacterFonts(setCharacterDiaryFont(activeCharacterId, record.id));
+        setDiaryFontDataUrl(repairFontDataUrl(dataUrl));
+      }
+      notify(`已导入字体：${record.name}`);
     } catch (error) {
       notify("日记字体上传失败：" + String(error));
     }
-  }, [notify]);
+  }, [activeCharacterId, notify]);
 
   const handleDiaryFontScaleChange = useCallback((scale: number) => {
     const normalized = Math.min(1.25, Math.max(0.85, scale));
@@ -206,14 +229,30 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     saveDiaryEntryFontScale(normalized);
   }, []);
 
-  const handleDiaryFontReset = useCallback(() => {
-    saveDiaryEntryFontAssetId(null);
-    saveDiaryEntryFontScale(1);
-    setDiaryFontAssetId(null);
-    setDiaryFontDataUrl(null);
-    setDiaryFontScale(1);
-    notify("已恢复默认日记字体");
-  }, [notify]);
+  const handleDiaryFontSelect = useCallback((fontId: string | null) => {
+    if (!activeCharacterId) {
+      notify("先点开某个角色的日记，再选字体");
+      return;
+    }
+    applyFontToCharacter(activeCharacterId, fontId);
+    notify(fontId ? "这本日记的字体已换" : "这本日记已回到默认字体");
+  }, [activeCharacterId, applyFontToCharacter, notify]);
+
+  const handleDiaryFontDelete = useCallback((fontId: string) => {
+    const target = diaryFontLibrary.find(item => item.id === fontId);
+    setDiaryFontLibrary(removeDiaryFontFromLibrary(fontId));
+    setCharacterFonts(loadDiaryFontSelection());
+    notify(`已删除字体${target ? `：${target.name}` : ""}`);
+  }, [diaryFontLibrary, notify]);
+
+  const handleDiaryFontApplyAll = useCallback(() => {
+    if (!activeFontId) return;
+    const next: Record<string, string> = { ...loadDiaryFontSelection() };
+    for (const character of characters) next[character.id] = activeFontId;
+    saveDiaryFontSelection(next);
+    setCharacterFonts({ ...next });
+    notify(`已把这只字体应用到 ${characters.length} 个角色`);
+  }, [activeFontId, characters, notify]);
 
   const diaryEntryStyle = useDiaryPaperFont(diaryFontDataUrl, diaryFontScale);
 
@@ -712,11 +751,15 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
 
       {fontPanelOpen ? (
         <DiaryEntryFontPanel
-          hasCustomFont={Boolean(diaryFontDataUrl)}
+          characterName={activeBook?.characterName ?? null}
+          fonts={diaryFontLibrary}
+          selectedFontId={activeFontId}
           scale={diaryFontScale}
+          onSelect={handleDiaryFontSelect}
+          onDelete={handleDiaryFontDelete}
           onUpload={() => fontFileRef.current?.click()}
+          onApplyAll={handleDiaryFontApplyAll}
           onScaleChange={handleDiaryFontScaleChange}
-          onReset={handleDiaryFontReset}
           onClose={() => setFontPanelOpen(false)}
         />
       ) : null}
@@ -872,18 +915,26 @@ function DiaryEntryCard({
 }
 
 function DiaryEntryFontPanel({
-  hasCustomFont,
+  characterName,
+  fonts,
+  selectedFontId,
   scale,
+  onSelect,
+  onDelete,
   onUpload,
+  onApplyAll,
   onScaleChange,
-  onReset,
   onClose,
 }: {
-  hasCustomFont: boolean;
+  characterName: string | null;
+  fonts: DiaryFontRecord[];
+  selectedFontId: string | null;
   scale: number;
+  onSelect: (fontId: string | null) => void;
+  onDelete: (fontId: string) => void;
   onUpload: () => void;
+  onApplyAll: () => void;
   onScaleChange: (scale: number) => void;
-  onReset: () => void;
   onClose: () => void;
 }) {
   return (
@@ -892,17 +943,58 @@ function DiaryEntryFontPanel({
         <header>
           <div>
             <h2>日记字体</h2>
-            <p>{hasCustomFont ? "已使用自定义字体" : "当前使用默认手写字体"}</p>
+            <p>{characterName ? `正在设置：${characterName} 的日记` : "先点开某个角色的日记，再选字体"}</p>
           </div>
           <button type="button" className="diary-icon-btn" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </button>
         </header>
 
+        <div className="diary-font-list">
+          <button
+            type="button"
+            className={`diary-font-item${selectedFontId ? "" : " is-active"}`}
+            aria-pressed={!selectedFontId}
+            disabled={!characterName}
+            onClick={() => onSelect(null)}
+          >
+            <span className="diary-font-item-name">默认字体</span>
+            <span className="diary-font-item-hint">跟随应用字体</span>
+          </button>
+          {fonts.map(font => (
+            <div key={font.id} className={`diary-font-item${selectedFontId === font.id ? " is-active" : ""}`}>
+              <button
+                type="button"
+                className="diary-font-item-pick"
+                aria-pressed={selectedFontId === font.id}
+                disabled={!characterName}
+                onClick={() => onSelect(font.id)}
+              >
+                <span className="diary-font-item-name">{font.name}</span>
+              </button>
+              <button
+                type="button"
+                className="diary-font-item-delete"
+                aria-label={`删除字体 ${font.name}`}
+                onClick={() => onDelete(font.id)}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+          {fonts.length === 0 ? <p className="diary-font-empty">字体库还是空的，导入一只试试</p> : null}
+        </div>
+
         <button type="button" className="diary-font-upload-action" onClick={onUpload}>
           <span className="diary-font-upload-mark" aria-hidden="true">Aa</span>
-          <span>上传字体</span>
+          <span>导入新字体</span>
         </button>
+
+        {characterName && selectedFontId ? (
+          <button type="button" className="diary-font-reset-btn diary-font-apply-all" onClick={onApplyAll}>
+            应用到所有角色
+          </button>
+        ) : null}
 
         <label className="diary-font-size-control">
           <span>
@@ -918,10 +1010,6 @@ function DiaryEntryFontPanel({
             onChange={event => onScaleChange(Number(event.target.value))}
           />
         </label>
-
-        <button type="button" className="diary-font-reset-btn" onClick={onReset}>
-          恢复默认
-        </button>
       </section>
     </div>
   );

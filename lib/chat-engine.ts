@@ -374,6 +374,13 @@ type ChatPromptBuildOptions = {
     skipTools?: boolean;
     forceEnableTools?: boolean;
     allowMomentsCoverChange?: boolean;
+    includeDirectChatEntries?: boolean;
+    /** 只作用于本轮的系统提示（定时查岗/匿名提问的指导语），不落库。 */
+    ephemeralSystemNote?: string;
+    /** 单独一次生成时替换绑定的世界书（来源提取等一次性任务用空数组隔离）。 */
+    worldBookIdsOverride?: string[];
+    /** 一次性来源提取：不注入跨 app 的时间线与长期记忆。 */
+    isolatedPromptContext?: boolean;
 };
 
 function matchesPromptProfileRef(prompt: { identifier: string; name?: string }, refs: Set<string>): boolean {
@@ -1912,7 +1919,9 @@ export async function buildChatPromptMessages(
 
     const allWorldBooks = loadWorldBooks();
     const extraWorldBookIds = options?.extraWorldBookIds ?? [];
-    const worldBookIds = [...new Set([...(activeSlot.worldBookIds || []), ...extraWorldBookIds])];
+    const worldBookIds = options?.worldBookIdsOverride
+        ? [...new Set(options.worldBookIdsOverride)]
+        : [...new Set([...(activeSlot.worldBookIds || []), ...extraWorldBookIds])];
     const worldBooks = promptProfile?.enableWorldBooks === false
         ? []
         : worldBookIds.map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
@@ -1969,7 +1978,7 @@ export async function buildChatPromptMessages(
     const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
         timeline,
         history: historyForPrompt,
-        includeDirectChatEntries: isOfflineMode,
+        includeDirectChatEntries: options?.includeDirectChatEntries ?? isOfflineMode,
         includeNativeToolHistory: usesNativeActions,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         chatAccountId: session.chatAccountId || null,
@@ -1989,8 +1998,8 @@ export async function buildChatPromptMessages(
     }
 
     const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
-        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
-        retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
+        options?.isolatedPromptContext === true ? Promise.resolve(null) : retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
+        options?.isolatedPromptContext === true ? Promise.resolve(null) : retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
         buildMusicLocalMacro(),
         buildMusicCloudMacro(),
     ]);
@@ -2184,13 +2193,20 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; appId?: string; appTags?: string[]; includeDirectChatEntries?: boolean; worldBookIdsOverride?: string[]; worldBookActivationContext?: string; promptProfile?: CustomAppPromptProfile; isolatedPromptContext?: boolean; toolsAllowed?: boolean },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
         history,
         {
-            appTags: ["chat", "offline"],
+            appTags: options?.appTags ?? ["chat", "offline"],
+            appId: options?.appId,
+            includeDirectChatEntries: options?.includeDirectChatEntries,
+            worldBookIdsOverride: options?.worldBookIdsOverride,
+            worldBookActivationContext: options?.worldBookActivationContext,
+            promptProfile: options?.promptProfile,
+            isolatedPromptContext: options?.isolatedPromptContext,
+            toolsAllowed: options?.toolsAllowed,
             excludeOfflineSessionId: session.id,
         },
     );

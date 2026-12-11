@@ -5,6 +5,7 @@ import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutE
 import { updateStatusBarTone } from "@/lib/bg-tone";
 import { startDiaryEntryTimerService, stopDiaryEntryTimerService } from "@/lib/diary-entry-timer-service";
 import { startFollowUpService, stopFollowUpService } from "@/lib/follow-up-service";
+import { isShellEnvironment } from "@/lib/shell-detect";
 import { startMomentsService, stopMomentsService } from "@/lib/moments-engine";
 import { bgTimerCleanup } from "@/lib/bg-timer";
 import { PhoneThemeApp } from "@/components/phone-theme-app";
@@ -35,10 +36,18 @@ import MapApp from "@/components/map/map-app";
 import { DwellingApp } from "@/components/dwelling/dwelling-app";
 import { MascotFloat } from "@/components/mascot/mascot-float";
 import { MascotPreviewHost } from "@/components/mascot/mascot-preview-host";
+import { CallLayer } from "@/components/chat/call-layer";
+import { startCall } from "@/lib/call-session-store";
 import { useMusicControlsOptional } from "@/lib/music-context";
 import { PhoneResourcesApp, type ResourceSubPage } from "@/components/phone-resources-app";
 import { CheckPhoneApp } from "@/components/checkphone/checkphone-app";
 import { ShoppingApp } from "@/components/shopping/shopping-app";
+import { WalletApp } from "@/components/wallet-app";
+import { PhotoWallApp } from "@/components/photo-wall-app";
+import { MemoArchiveApp } from "@/components/memo-archive-app";
+import { AnonymousQaApp } from "@/components/anonymous-qa-app";
+import { ArchiveRoomApp } from "@/components/archive-room-app";
+import { LifeEngineApp } from "@/components/life/life-engine-app";
 import { GameHubApp } from "@/components/game/game-hub-app";
 import { MixologyApp } from "@/components/mixology/mixology-app";
 import { getMixSession, MIX_SESSION_DELETED_EVENT } from "@/lib/mixology/storage";
@@ -120,6 +129,7 @@ import {
   getDesktopPageKeys,
   getDesktopPageNumber,
   loadDockLayout,
+  appendMissingBuiltinIcons,
   normalizeDock,
   writeDockLayout,
   loadDesktopFolders,
@@ -133,7 +143,7 @@ import {
 import { WidgetRenderer } from "@/components/widgets/widget-renderer";
 import type { DIYWidgetTemplate } from "@/lib/widget-types";
 import { FloatingTools } from "@/components/floating-tools";
-import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_REQUEST_REPLY_EVENT, findChatSessionById, hydrateChatStorage, loadChatSessions, loadChatMessages, pushChatMessage, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
+import { CHAT_MESSAGE_PUSHED_EVENT, CHAT_REQUEST_REPLY_EVENT, findChatSessionById, hydrateChatStorage, loadChatSessions, loadChatMessages, pushChatMessage, resolveSessionCharacterId, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
 import { ensureGlobalBindingDefaults, resolveUserIdentity } from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { generateChatCompletion, flattenCompletionResult } from "@/lib/chat-engine";
@@ -149,6 +159,7 @@ import { useWeixinBridge } from "@/lib/use-weixin-bridge";
 import { startWeixinCloudRealtimeSync } from "@/lib/weixin-cloud-sync";
 import { WeixinSyncToast } from "@/components/weixin-sync-toast";
 import { sendBrowserNotification } from "@/lib/browser-notification";
+import { storeShellReplies, type ShellPendingReply } from "@/lib/shell-notification-replies";
 import type { ChatSharePayload } from "@/lib/chat-share";
 import { completePendingMcpOAuthCallback } from "@/lib/tool-executor";
 import { LayoutGrid, LoaderCircle, RefreshCw } from "lucide-react";
@@ -926,6 +937,17 @@ function useAndroidCaretKeyboardLift() {
       return;
     }
 
+    // 安卓壳（FloatShell）里键盘避让已经由原生层做完：decorFitsSystemWindows=false 之后，
+    // 壳把 IME 高度直接写成容器底部 padding（MainActivity.observeWindowInsets），WebView 变矮，
+    // 网页跟着重排，输入栏自然贴在键盘上方。
+    // 网页这边再算一遍 --mobile-keyboard-lift 就是两个人在抢着抬：键盘弹出那几帧 WebView 还没
+    // 缩完，这里先算出个非零值把输入栏顶上去，等壳缩完又落回来——看着就是「偶尔闪一下」。
+    // 所以壳内直接不参与，交给壳。普通安卓浏览器没有这层原生避让，照旧走下面的逻辑。
+    if (isShellEnvironment()) {
+      root.style.removeProperty("--mobile-keyboard-lift");
+      return;
+    }
+
     // 只按宽度判断：部分安卓浏览器会把触屏报成 hover:hover + pointer:fine，
     // 带上指针条件会让键盘顶起整套逻辑静默失效。
     const mobileMq = window.matchMedia("(max-width: 500px)");
@@ -1493,11 +1515,14 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
         try {
           const normalized = normalizeLayout(JSON.parse(rawV2), hydratedWidgets, dockIds, hydratedFolders);
           const sane = sanitizeDesktopFolders(hydratedFolders, normalized, hydratedDock, hydratedWidgets);
+          // 后加的内置 App 图标：老用户桌面布局已存库，得补一次才看得见
+          const seededLayout = appendMissingBuiltinIcons(sane.layout, hydratedWidgets, hydratedDock);
+          const seededChanged = seededLayout !== sane.layout;
           setFolders(sane.folders);
-          setLayout(sane.layout);
-          if (sane.changed) {
+          setLayout(seededLayout);
+          if (sane.changed || seededChanged) {
             writeDesktopFolders(sane.folders);
-            kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(sane.layout));
+            kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(seededLayout));
           }
           setDesktopReady(true);
           return;
@@ -1509,16 +1534,19 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
           const parsed = JSON.parse(rawV1) as Record<string, unknown>;
           const w1 = hydratedWidgets.filter(w => w.page === 1);
           const w2 = hydratedWidgets.filter(w => w.page === 2);
-          setLayout({
+          const migratedLayout = {
             page1: migratePageV1(parsed.page1, PAGE_1_DEFAULT, w1).filter(ic => !dockIds.has(ic.id)),
             page2: migratePageV1(parsed.page2, PAGE_2_DEFAULT, w2).filter(ic => !dockIds.has(ic.id)),
-          } as DesktopLayout);
+          } as DesktopLayout;
+          // 后加的内置 App 图标：v1 迁移上来的布局同样要补，否则老用户看不到新图标
+          setLayout(appendMissingBuiltinIcons(migratedLayout, hydratedWidgets, hydratedDock));
           kvRemove(ICON_LAYOUT_STORAGE_KEY_V1);
           setDesktopReady(true);
           return;
         } catch {}
       }
-      setLayout(createDefaultDesktopIconLayout(hydratedWidgets));
+      // 全新用户走默认布局，默认数组里不含后加的内置 App，这里同样补一次
+      setLayout(appendMissingBuiltinIcons(createDefaultDesktopIconLayout(hydratedWidgets), hydratedWidgets, hydratedDock));
       setDesktopReady(true);
     });
   }, []);
@@ -1812,6 +1840,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       }
 
       if (cancelled) return;
+      // 开机就把全局聊天背景读进内存缓存：进聊天室首帧直接是壁纸，不会闪。
+      void import("@/lib/chat-splash").then(m => m.preloadChatBackgrounds()).catch(() => undefined);
       startFollowUpService();
       startMomentsService();
       startDiaryEntryTimerService();
@@ -1913,6 +1943,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       sendBrowserNotification("来电", {
         body: `${charName} ${isGroup ? "群" : ""}${detail.type === "voice" ? "语音通话" : "视频通话"}`,
         icon: char?.avatar || undefined,
+        sessionId: detail.sessionId,
       });
     };
     // Chat-room dispatches this when it handles the call directly
@@ -1936,14 +1967,22 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       if (!sessionId) return;
       if (callTs > 0 && Date.now() - callTs > CALL_VALID_MS) return;
       if (answered) {
-        // 壳上已经按过接听：跳过横幅，直接开聊天进通话屏（同横幅接听键的路径）
-        setActiveApp("chat" as IconId);
-        setChatInitSessionId(sessionId);
-        window.setTimeout(() => {
-          window.dispatchEvent(new CustomEvent("ai-call-trigger", {
-            detail: { sessionId, type: "voice", __fromBar: true },
-          }));
-        }, 600);
+        // 壳上已经按过接听：跳过横幅，直接建立通话（界面由全局 CallLayer 渲染）。
+        const sess = loadChatSessions().find(s => s.id === sessionId);
+        if (!sess) return;
+        const char = sess.isGroup
+          ? null
+          : loadCharacters().find(c => c.id === resolveSessionCharacterId(sess));
+        const charName = sess.isGroup
+          ? (sess.groupName || "群聊")
+          : (sess.alias || char?.name || "对方");
+        startCall({
+          sessionId,
+          characterId: sess.isGroup ? "" : (resolveSessionCharacterId(sess) || ""),
+          kind: "voice",
+          initiator: "character",
+          initiatorName: charName,
+        });
         return;
       }
       window.dispatchEvent(new CustomEvent("ai-call-trigger", { detail: { sessionId, type: "voice" } }));
@@ -2536,6 +2575,68 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }, 0);
   }, []);
 
+  // 点壳的系统通知直达对应会话。
+  // MainActivity.contentIntent 会 loadUrl 到 `${SITE_URL}/#open-chat=<sessionId>`：
+  // 冷启动带 hash 进来、热启动只改 hash（不重载页面），两种都得接。
+  useEffect(() => {
+    if (!desktopReady) return;
+    const consumeOpenChatHash = () => {
+      const match = window.location.hash.match(/open-chat=([^&]+)/);
+      if (!match) return;
+      const sessionId = decodeURIComponent(match[1]);
+      try {
+        const url = new URL(window.location.href);
+        window.history.replaceState(null, "", url.pathname + url.search);
+      } catch { /* 参数解析失败就当没带 hash */ }
+      if (sessionId) openChatSessionFromNotice(sessionId);
+    };
+    // 冷启动：等聊天数据水合后再开，免得目标会话还没加载就被丢掉
+    const bootTimer = window.setTimeout(() => {
+      try { consumeOpenChatHash(); } catch { /* ignore */ }
+    }, 1200);
+    const onHashChange = () => { try { consumeOpenChatHash(); } catch { /* ignore */ } };
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, [desktopReady, openChatSessionFromNotice]);
+
+  // 通知栏「直接回复」的壳队列：定时搬进本地存储，然后切到对应会话。
+  // 壳里是 peek + ack 语义（网页确认后才删），所以这里必须真的落盘再 ack，
+  // 否则一旦 JS 被系统冻结，回复就白丢了。
+  useEffect(() => {
+    const bridge = (window as unknown as {
+      AndroidShell?: {
+        peekPendingReplies?: () => unknown;
+        acknowledgePendingReplies?: (idsJson: string) => unknown;
+      };
+    }).AndroidShell;
+    if (!bridge?.peekPendingReplies) return;
+    const drain = () => {
+      try {
+        const raw = String(bridge.peekPendingReplies?.() ?? "[]");
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed) || !parsed.length) return;
+        const items: ShellPendingReply[] = parsed.flatMap((entry: unknown) => {
+          const item = entry as { id?: unknown; sessionId?: unknown; text?: unknown; at?: unknown };
+          if (typeof item.id !== "string" || typeof item.sessionId !== "string" || typeof item.text !== "string") return [];
+          if (!item.sessionId || !item.text.trim()) return [];
+          return [{ id: item.id, sessionId: item.sessionId, text: item.text, at: Number(item.at) || Date.now() }];
+        });
+        if (!items.length) return;
+        storeShellReplies(items);
+        // 同一条通知可能连回好几句（壳里按时间排队），统一落到最后一条的会话
+        const last = items[items.length - 1];
+        if (last) openChatSessionFromNotice(last.sessionId);
+        bridge.acknowledgePendingReplies?.(JSON.stringify(items.map(item => item.id)));
+      } catch { /* 老壳没这些方法，或返回值不是 JSON */ }
+    };
+    drain();
+    const timer = window.setInterval(drain, 5000);
+    return () => window.clearInterval(timer);
+  }, [openChatSessionFromNotice]);
+
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{
@@ -2566,6 +2667,20 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     window.addEventListener(CHAT_REQUEST_REPLY_EVENT, handler);
     return () => window.removeEventListener(CHAT_REQUEST_REPLY_EVENT, handler);
+  }, []);
+
+  // 通话挂断后让角色回应一次。
+  // 通话屏已提升到全局层，挂断时聊天页可能根本没挂载（用户在桌面 / 别的 App 里），
+  // 所以收尾放在常驻的桌面壳里；requestBackgroundChatReply 自身会处理
+  //「聊天页正开着时由聊天页生成」的情况，不会重复两套内容。
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const sessionId = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (!sessionId) return;
+      window.setTimeout(() => { void requestBackgroundChatReply(sessionId, { channel: "call_end" }); }, 0);
+    };
+    window.addEventListener("chat-call-ended", handler);
+    return () => window.removeEventListener("chat-call-ended", handler);
   }, []);
 
   // Swipe up to dismiss the message notice; tap still opens the chat. Auto-dismiss
@@ -4088,6 +4203,30 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       return <FavoritesApp onClose={() => setActiveApp(null)} />;
     }
 
+    if (activeApp === "wallet") {
+      return <WalletApp onClose={() => setActiveApp(null)} />;
+    }
+
+    if (activeApp === "photowall") {
+      return <PhotoWallApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+    }
+
+    if (activeApp === "memo_archive") {
+      return <MemoArchiveApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+    }
+
+    if (activeApp === "anonymous_qa") {
+      return <AnonymousQaApp onClose={() => setActiveApp(null)} />;
+    }
+
+    if (activeApp === "archive_room") {
+      return <ArchiveRoomApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+    }
+
+    if (activeApp === "life") {
+      return <LifeEngineApp onClose={() => setActiveApp(null)} />;
+    }
+
     if (activeApp === "theme") {
       return (
         <PhoneThemeApp
@@ -4495,15 +4634,17 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                       onClick={() => {
                         const call = incomingCall;
                         setIncomingCall(null);
-                        setActiveApp("chat" as IconId);
-                        setChatInitSessionId(call.sessionId);
-                        // Wait for chat-room to mount, then trigger the call screen
-                        // __fromBar prevents desktop-shell handler from re-showing the bar
-                        setTimeout(() => {
-                          window.dispatchEvent(new CustomEvent("ai-call-trigger", {
-                            detail: { sessionId: call.sessionId, type: call.type, __fromBar: true },
-                          }));
-                        }, 600);
+                        // 通话界面已提升到全局 CallLayer：接听就是直接建立通话，
+                        // 不再跳聊天页、也不用等 chat-room 挂载后才点得亮。
+                        const sess = loadChatSessions().find(s => s.id === call.sessionId);
+                        if (!sess) return;
+                        startCall({
+                          sessionId: call.sessionId,
+                          characterId: sess.isGroup ? "" : (resolveSessionCharacterId(sess) || ""),
+                          kind: call.type,
+                          initiator: "character",
+                          ...(call.isGroup ? { initiatorName: call.charName } : {}),
+                        });
                       }}
                     >
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -4938,6 +5079,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
               <MascotFloat />
               {/* 预览弹窗宿主：独立于桌宠的展开/收起状态，否则桌宠收成小球时弹不出来 */}
               <MascotPreviewHost />
+
+              {/* 全局通话层：常驻桌面壳，切会话 / 回桌面 / 开别的 App 都不中断通话 */}
+              <CallLayer />
 
               {/* Widget Picker Bottom Sheet */}
               {showWidgetPicker && (

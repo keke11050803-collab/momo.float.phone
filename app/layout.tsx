@@ -6,8 +6,6 @@ import { ChatReasoningVisibilityController } from "@/components/chat-reasoning-v
 import { CSSImportEnhancer } from "@/components/css-import-enhancer";
 import { PWAManifestInjector } from "@/components/pwa-manifest-injector";
 import { PWARegistrar } from "@/components/pwa-registrar";
-import { PerfLiteRuntime } from "@/components/perf-lite-runtime";
-import { PERF_LITE_BOOT_SCRIPT } from "@/lib/performance-mode";
 import "../styles/fonts.css";
 import "./globals.css";
 import "../styles/imessage26.css";
@@ -33,7 +31,6 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <head>
-        <script dangerouslySetInnerHTML={{ __html: PERF_LITE_BOOT_SCRIPT }} />
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         <meta name="theme-color" content="#f8f7f2" />
         <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -44,7 +41,6 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body>
-        <PerfLiteRuntime />
         <PWAManifestInjector />
         <PWARegistrar />
         <CSSImportEnhancer />

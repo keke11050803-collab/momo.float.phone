@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, replaceGroupResponseRound, isReadingDiscussMessage, isSystemInstructionMessage, getSystemInstructionDisplayContent, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, resolveChatBackgroundImage, resolveChatCharacterAvatar, resolveChatUserAvatar } from "@/lib/chat-storage";
+import { ChatSession, ChatMessage, CHAT_APP_SETTINGS_UPDATED_EVENT, CHAT_INITIAL_VISIBLE_MESSAGE_COUNT, CHAT_LOAD_MORE_MESSAGE_COUNT, CHAT_REQUEST_REPLY_EVENT, loadChatAppSettings, loadChatMessages, loadChatContacts, loadChatSessions, saveChatSessions, pushChatMessage, updateChatMessage, deleteChatMessage, deleteChatMessagesFrom, deleteChatMessagesByIds, retractChatMessage, editChatMessage, updateMessageMediaData, replaceResponseBatchWithParts, replaceGroupResponseRound, isReadingDiscussMessage, isSystemInstructionMessage, getSystemInstructionDisplayContent, createResponseBatchId, createResponseRoundId, getLatestStateValues, getLatestCharacterStateValues, compareChatMessages, isSessionStreamingEnabled, resolveChatBackgroundImage, resolveChatCharacterAvatar, resolveChatUserAvatar, resolveSessionCharacterId } from "@/lib/chat-storage";
 import { cleanStreamText, splitStreamPreviewSegments, stripLiteralTexts, stripXmlTagBlocks } from "@/lib/stream-preview";
 import type { StateValue } from "@/lib/chat-storage";
 import { parseStateValues, mergeStateValues } from "@/lib/state-value-parser";
@@ -32,6 +32,7 @@ import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptH
 import { getStatusRegionConfig, isCustomStatusRegionActive, STATUS_REGION_UPDATED_EVENT } from "@/lib/chat-status-region";
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
 import { sendBrowserNotification } from "@/lib/browser-notification";
+import { dropShellReply, peekShellRepliesForSession } from "@/lib/shell-notification-replies";
 import { dispatchChatMessageNotice } from "@/lib/chat-notification-events";
 import { shouldSendChatInputOnEnter } from "@/lib/chat-input-keyboard";
 import { useChatBottomReserve } from "./use-chat-bottom-reserve";
@@ -39,7 +40,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
-import { CHAT_BG_COLOR_EVENT, loadChatBackgroundColor } from "@/lib/chat-splash";
+import { getCachedChatImage } from "@/lib/chat-asset-storage";
 
 import { CHARACTERS_UPDATED_EVENT, loadCharacters } from "@/lib/character-storage";
 import { Character } from "@/lib/character-types";
@@ -50,9 +51,10 @@ import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { CustomAppForegroundBoundary } from "@/components/app-market/custom-app-failure";
 
 import { ChatSettingsPanel } from "./chat-settings-panel";
-import { VoiceCallScreen } from "./voice-call-screen";
-import { VideoCallScreen } from "./video-call-screen";
-import { GroupCallScreen } from "./group-call-screen";
+// 通话界面不再由聊天室渲染：已提升到 desktop-shell 的 CallLayer，
+// 这样切会话、回桌面、开别的 App 都不会中断通话。聊天室只负责「发起」；
+// 挂断后的界面刷新由 chat-call-ended 事件回调，角色回应由全局层统一触发。
+import { startCall, isCallActiveForSession, subscribeActiveCall } from "@/lib/call-session-store";
 import { TransferTargetModal } from "./transfer-target-modal";
 import { GiftPickerModal } from "./gift-picker-modal";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -1266,18 +1268,25 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     useEffect(() => () => {
         if (avatarClickTimer.current !== null) clearTimeout(avatarClickTimer.current);
     }, []);
-    const [showVoiceCall, setShowVoiceCall] = useState(false);
-    const [showVideoCall, setShowVideoCall] = useState(false);
-    const [callMinimized, setCallMinimized] = useState(false);
-    const [callInitiator, setCallInitiator] = useState<"user" | "character">("user");
-    const [callInitiatorName, setCallInitiatorName] = useState<string>("");
+    // 通话状态已提升到全局 store（lib/call-session-store），聊天室不再持有。
+    // 这里只订阅「本会话是否在通话中」，供隐藏提示条之类的局部逻辑使用。
+    const sessionCallActive = useSyncExternalStore(
+        subscribeActiveCall,
+        () => isCallActiveForSession(session.id),
+        () => false,
+    );
     const handledContactCall = useRef<string | null>(null);
     useEffect(() => {
         if (!contactCallRequest || handledContactCall.current === contactCallRequest.id) return;
         handledContactCall.current = contactCallRequest.id;
         cancelFollowUp(session.id);
-        setShowPlusMenu(false); setCallInitiator("user");
-        if (contactCallRequest.type === "voice") setShowVoiceCall(true); else setShowVideoCall(true);
+        setShowPlusMenu(false);
+        startCall({
+            sessionId: session.id,
+            characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""),
+            kind: contactCallRequest.type,
+            initiator: "user",
+        });
         onContactCallHandled?.();
     }, [contactCallRequest, onContactCallHandled, session.id]);
     const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(null);
@@ -1382,14 +1391,19 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         () => loadChatAppSettings().globalChatCustomCSS || "",
         [chatAppSettingsRevision],
     );
-    const [bgImageResolved, setBgImageResolved] = useState<string | null>(null);
-    const [bgLoading, setBgLoading] = useState(!!effectiveBackgroundImage);
-    const [chatBgColor, setChatBgColor] = useState(() => loadChatBackgroundColor());
-    useEffect(() => {
-        const sync = () => setChatBgColor(loadChatBackgroundColor());
-        window.addEventListener(CHAT_BG_COLOR_EVENT, sync);
-        return () => window.removeEventListener(CHAT_BG_COLOR_EVENT, sync);
-    }, []);
+    // 背景图先查内存缓存：命中就是同步的，首帧直接是成品，不再「先纯色后壁纸」。
+    const [bgImageResolved, setBgImageResolved] = useState<string | null>(() => {
+        const key = resolveChatBackgroundImage(session);
+        if (!key) return null;
+        if (key.startsWith("data:") || key.startsWith("http")) return key;
+        return getCachedChatImage(key);
+    });
+    const [bgLoading, setBgLoading] = useState(() => {
+        const key = resolveChatBackgroundImage(session);
+        if (!key) return false;
+        if (key.startsWith("data:") || key.startsWith("http")) return false;
+        return !getCachedChatImage(key);
+    });
 
     const wrapperRef = useRef<HTMLDivElement>(null);
     const isIMessage = useMemo(
@@ -2315,9 +2329,14 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             if (detail?.sessionId === session.id) {
                 // Only handle call if this ChatRoom is currently visible
                 if (!isChatRoomElementVisible(wrapperRef.current)) return;
-                setCallInitiator("character");
-                if (detail.type === "voice") setShowVoiceCall(true);
-                else if (detail.type === "video") setShowVideoCall(true);
+                startCall({
+                    sessionId: session.id,
+                    // 群聊通话没有单一角色，交由 CallLayer 按会话成员渲染
+                    characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""),
+                    kind: detail.type === "video" ? "video" : "voice",
+                    initiator: "character",
+                    ...(typeof detail.characterName === "string" ? { initiatorName: detail.characterName } : {}),
+                });
                 // Dismiss the global incoming-call bar (if showing)
                 window.dispatchEvent(new CustomEvent("incoming-call-dismiss"));
             }
@@ -2659,10 +2678,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                             detail: { sessionId: session.id, type: callType, characterName: r.characterName },
                         }));
                     } else {
-                        setCallInitiator("character");
-                        setCallInitiatorName(r.characterName);
-                        if (callType === "voice") setShowVoiceCall(true);
-                        else setShowVideoCall(true);
+                        startCall({
+                            sessionId: session.id,
+                            characterId: "",
+                            kind: callType,
+                            initiator: "character",
+                            initiatorName: r.characterName,
+                        });
                     }
                     continue;
                 }
@@ -3336,7 +3358,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             dispatchVisibleNotice(msg);
             const body = getNoticeBody(msg);
             if (body) {
-                sendBrowserNotification(charN, { body: body.slice(0, 60), icon: effectiveCharacterAvatar || undefined });
+                sendBrowserNotification(charN, {
+                    body: body.slice(0, 60),
+                    icon: effectiveCharacterAvatar || undefined,
+                    sessionId: session.id,
+                });
             }
             const afterPublishResult = entry.afterPublish?.(msg);
             if (afterPublishResult) imageReplacementTasks.push(Promise.resolve(afterPublishResult));
@@ -3366,9 +3392,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // Helper: handle AI-triggered call from splitAndSaveAIMessages result
     const handleCallTrigger = (triggerCall?: "voice" | "video") => {
         if (!triggerCall) return;
-        setCallInitiator("character");
-        if (triggerCall === "voice") setShowVoiceCall(true);
-        else setShowVideoCall(true);
+        startCall({
+            sessionId: session.id,
+            characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""),
+            kind: triggerCall,
+            initiator: "character",
+        });
     };
 
     const persistHiddenToolResult = (content?: string, toolExecutionId?: string) => {
@@ -4440,6 +4469,23 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         }
         return true;
     };
+
+    // 通知栏直接回复的落点：桌面壳把壳队列里的文本存进了本地，这里负责真正发进会话。
+    // 发不出去（比如正在生成回复）就先留着，过一会儿再试——handleSendText 会在
+    // 生成中弹提示，所以必须做退避，否则会每帧弹一次。
+    const shellReplyBlockedUntilRef = useRef(0);
+    useEffect(() => {
+        const pending = peekShellRepliesForSession(session.id);
+        if (!pending.length) return;
+        if (Date.now() < shellReplyBlockedUntilRef.current) return;
+        for (const item of pending) {
+            if (!handleSendText(item.text)) {
+                shellReplyBlockedUntilRef.current = Date.now() + 30_000;
+                break;
+            }
+            dropShellReply(item.id);
+        }
+    }, [session.id, handleSendText]);
 
     const handleMeetingInviteAction = async (invite: ChatMessage, action: "accept" | "decline") => {
         if (invite.mediaData?.meetingInviteStatus && invite.mediaData.meetingInviteStatus !== "pending") return;
@@ -5862,45 +5908,210 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
     // Build a map: startMsgId → { startIdx, endIdx, duration }
     // and a set of all message indices that belong to a voice call group
     const voiceCallGroups = useMemo(() => {
-        const groups: { startId: string; startIdx: number; endIdx: number; duration: string; callType: "voice" | "video" }[] = [];
-        const memberSet = new Set<number>();
+        type CallRange = {
+            startMsgId: string;
+            endMsgId: string;
+            duration: string;
+            callType: "voice" | "video";
+            interrupted: boolean;
+            /** 这段通话的对话条数（系统留痕不算），按全量记录统计 */
+            chatCount: number;
+            /** 这段通话包含的全部消息 id，用于映射回当前窗口 */
+            memberIds: Set<string>;
+        };
+        const ranges: CallRange[] = [];
+        const allStored = loadChatMessages(session.id).filter(m => !isReadingDiscussMessage(m));
 
         let i = 0;
-        while (i < projectedMessages.length) {
-            const msg = projectedMessages[i];
-            if (uiRole(msg) !== "system") { i++; continue; }
+        while (i < allStored.length) {
+            const msg = allStored[i];
+            // 起点两个来源：系统留痕「发起了语音/视频通话」，或用户手动标的
+            // 「通话开头」（右键菜单）。手动那个是救急用的——起点留痕被删掉、
+            // 或被挤出数据库的老通话，只靠留痕永远折不起来。
+            const isManualStart = msg.mediaData?.callStartMarker === true;
+            if (uiRole(msg) !== "system" && !isManualStart) { i++; continue; }
             // Detect call START precisely: "发起了语音通话" / "发起了视频通话"
             const isVoiceStart = msg.content.includes("发起了语音通话");
             const isVideoStart = msg.content.includes("发起了视频通话");
-            if (isVoiceStart || isVideoStart) {
-                const callType = isVideoStart ? "video" : "voice";
-                const kw = isVideoStart ? "视频通话" : "语音通话";
-                let endIdx = -1;
-                let duration = "";
-                for (let j = i + 1; j < projectedMessages.length; j++) {
-                    if (uiRole(projectedMessages[j]) !== "system") continue;
-                    const c = projectedMessages[j].content;
-                    // Another call start → separate call, stop
-                    if (c.includes("发起了语音通话") || c.includes("发起了视频通话")) break;
-                    // Call end: 挂断/拒绝/取消（兼容"群语音通话"/"群视频通话"）
-                    if (c.includes(`挂断了${kw}`) || c.includes(`挂断了群${kw}`) || c.includes(`拒绝了${kw}`) || c.includes(`拒绝了群${kw}`) || c.includes(`取消了${kw}`) || c.includes(`取消了群${kw}`)) {
-                        endIdx = j;
-                        const match = c.match(/时长\s*(\d+:\d+)/);
-                        duration = match ? match[1] : "";
-                        break;
+            if (isVoiceStart || isVideoStart || isManualStart) {
+                // 手动标的开头本身不带类型信息：往后扫一眼通话留痕定类型，
+                // 扫不到就按语音处理（只是个图标差异）。
+                let callType: "voice" | "video" = isVideoStart ? "video" : "voice";
+                if (isManualStart && !isVoiceStart && !isVideoStart) {
+                    for (let t = i + 1; t < allStored.length; t += 1) {
+                        const probe = allStored[t].content || "";
+                        if (probe.includes("发起了语音通话")) break;
+                        if (probe.includes("发起了视频通话")) { callType = "video"; break; }
                     }
                 }
+                const kw = callType === "video" ? "视频通话" : "语音通话";
+                // ── 终点判定：手动标记优先，其次挂断留痕 ──────────
+                //
+                // 扫描范围一直走到下一条「发起通话」为止，中途同时留意两件事：
+                //   · 手动标记的结尾（右键「设为通话结尾」）
+                //   · 自动写的挂断/拒绝/取消留痕
+                //
+                // 手动标记优先级更高：它是用户的明确意图，而挂断留痕可能是误留的
+                // （长通话挂了一夜忘了挂、或留痕与真实结束时刻差很远）。过去只把手动
+                // 标记当「挂断留痕不存在时的兜底」，于是用户标了也不生效（用户实报）。
+                // 仍不受「时间断层」影响：挂断留痕可能和上一条消息隔得很远，按时间
+                // 提前截断会漏掉真正终点，也会把聊天室消息圈进通话区间（用户实报）。
+                let endIdx = -1;
+                let duration = "";
+                let hookEndIdx = -1;      // 挂断留痕位置（手动标记不存在时启用）
+                let hookDuration = "";
+                for (let j = i + 1; j < allStored.length; j++) {
+                    const candidate = allStored[j];
+                    if (uiRole(candidate) === "system") {
+                        const c = candidate.content;
+                        // Another call start → separate call, stop
+                        if (c.includes("发起了语音通话") || c.includes("发起了视频通话")) break;
+                        // Call end: 挂断/拒绝/取消（兼容"群语音通话"/"群视频通话"）
+                        if (hookEndIdx === -1
+                            && (c.includes(`挂断了${kw}`) || c.includes(`挂断了群${kw}`)
+                                || c.includes(`拒绝了${kw}`) || c.includes(`拒绝了群${kw}`)
+                                || c.includes(`取消了${kw}`) || c.includes(`取消了群${kw}`))) {
+                            hookEndIdx = j;
+                            const match = c.match(/时长\s*(\d+:\d+)/);
+                            // 时长有两个来源，正文正则优先、mediaData 兜底。
+                            //
+                            // 单聊挂断消息的正文只有「[我挂断了语音通话]」，时长实际存在
+                            // mediaData.callDuration 里（通话屏落库时写入）——过去只扫正文，
+                            // 于是单聊时长永远取不到（用户实报「没有显示时长」）。
+                            // 群聊挂断把时长写进了正文，正则仍能命中。
+                            const fromMedia = candidate.mediaData?.callDuration;
+                            hookDuration = match ? match[1] : (typeof fromMedia === "string" ? fromMedia : "");
+                        }
+                    }
+                    // 手动标记的结尾：直接采用，不再继续往后扫。
+                    if (candidate.mediaData?.callEndMarker) { endIdx = j; break; }
+                }
+
+                if (endIdx === -1 && hookEndIdx !== -1) {
+                    endIdx = hookEndIdx;
+                    duration = hookDuration;
+                } else if (endIdx !== -1) {
+                    // 用手动标记收尾时，时长仍取区间内那条挂断留痕写下的值。
+                    duration = hookDuration;
+                }
+                const interrupted = endIdx === -1;
+
+                // 时间断层兜底已移除：通话边界只认上面这两个明确来源，
+                // 两者都没有时 endIdx 仍为 -1，下面不会折叠任何东西。
+
+                // 时间断层兜底已移除。
+                //
+                // 它按消息间隔猜「通话什么时候结束」，把通话期间在聊天室发的消息
+                // 也圈进了通话区间（用户实报「聊天室消息全被归为通话记录」）。
+                // 现在通话边界只认两个明确来源：挂断留痕、用户手动标记的结尾。
+                // 两者都没有时 endIdx 仍为 -1，下面不会折叠任何东西。
+
                 if (endIdx > i) {
-                    groups.push({ startId: msg.id, startIdx: i, endIdx, duration, callType });
-                    for (let k = i; k <= endIdx; k++) memberSet.add(k);
+                    // 只收「通话产生的消息」，判定逐条进行：
+                    //   · origin === "call"  —— 通话屏里的对话轮、用户从通话界面发的
+                    //   · origin 不存在        —— 老版本记录（origin 是后加字段，那时不写）
+                    //   · isCallSysMsg        —— 通话留痕（发起了/挂断了）本身
+                    // 其余来源（origin 为 chat / custom_app / reading_discuss 等）
+                    // 一律留在时间流，不折进通话里。
+                    //
+                    // 为什么必须逐条、不能整段判：origin 是后加的字段，一通老通话里
+                    // 几十条消息全是无标记的。原先只要区间里出现「任意一条」带标记的
+                    // 消息就整段切严格模式，于是这些老消息被连坐排除——整通电话折成
+                    // 「共0条」，内容全露在外面（用户实报）。逐条判定后，老消息照收，
+                    // 同区间里的新版聊天室消息仍被排除，两头都不误伤。
+                    const memberIds = new Set<string>();
+                    let chatCount = 0;
+                    for (let k = i; k <= endIdx; k += 1) {
+                        const stored = allStored[k];
+                        const isLegacyOrCall = stored.origin === "call"
+                            || stored.origin === undefined
+                            || stored.origin === null;
+                        const isCallMember = isLegacyOrCall;
+                        if (!isCallMember && !isCallSysMsg(stored)) continue;
+                        memberIds.add(stored.id);
+                        if (uiRole(stored) !== "system") chatCount += 1;
+                    }
+                    if (memberIds.size > 0) {
+                        ranges.push({
+                            startMsgId: msg.id,
+                            endMsgId: allStored[endIdx].id,
+                            duration,
+                            callType,
+                            interrupted,
+                            chatCount,
+                            memberIds,
+                        });
+                    }
                     i = endIdx + 1;
                     continue;
                 }
             }
             i++;
         }
+
+        // ── 映射回当前窗口 ──────────────────────────────
+        //
+        // 区间按全量记录算，但渲染只能用已加载的消息。三种情形：
+        //   · 起点在窗口内 → 折叠条放在起点处（原有行为）
+        //   · 起点不在窗口内（长通话的常见情形）→ 放到窗口内第一条属于该区间的
+        //     消息上，用户一眼就知道「上面还有一段通话」
+        //   · 终点不在窗口内 → 收在窗口内最后一条属于该区间的消息处
+        const realIdOf = (msg: RenderChatMessage): string => msg.displaySourceId || msg.id;
+        const windowRealIds = projectedMessages.map(realIdOf);
+        type CallGroup = {
+            startId: string;
+            startIdx: number;
+            endIdx: number;
+            duration: string;
+            callType: "voice" | "video";
+            interrupted: boolean;
+            /** 全程对话条数（补偿显示：每一段都要能看出整通电话的规模） */
+            chatCount: number;
+            totalChatCount: number;
+            /** 通话被聊天室消息切断后的段号与总段数 */
+            segmentIndex: number;
+            segmentCount: number;
+            /** 本段在窗口内实际占用的下标 */
+            memberIndices: number[];
+        };
+        const groups: CallGroup[] = [];
+        const memberSet = new Set<number>();
+
+        for (const range of ranges) {
+            const indicesInWindow: number[] = [];
+            for (let k = 0; k < projectedMessages.length; k += 1) {
+                if (range.memberIds.has(windowRealIds[k])) indicesInWindow.push(k);
+            }
+            if (indicesInWindow.length === 0) continue;
+            // 按「连续下标」切段：通话期间在聊天室发的消息不在 memberIds 里，
+            // 会把下标序列从中间断开——断点就是天然的段落边界。
+            const segments: number[][] = [];
+            for (const k of indicesInWindow) {
+                const last = segments[segments.length - 1];
+                if (last && k === last[last.length - 1] + 1) last.push(k);
+                else segments.push([k]);
+            }
+            const exactStart = windowRealIds.indexOf(range.startMsgId);
+            segments.forEach((seg, segIdx) => {
+                for (const k of seg) memberSet.add(k);
+                groups.push({
+                    startId: segIdx === 0 ? range.startMsgId : `seg-${range.startMsgId}-${segIdx}`,
+                    startIdx: seg.includes(exactStart) ? exactStart : seg[0],
+                    endIdx: seg[seg.length - 1],
+                    duration: range.duration,
+                    callType: range.callType,
+                    interrupted: range.interrupted,
+                    chatCount: range.chatCount,
+                    totalChatCount: range.chatCount,
+                    segmentIndex: segIdx + 1,
+                    segmentCount: segments.length,
+                    memberIndices: seg,
+                });
+            });
+        }
+
         return { groups, memberSet };
-    }, [projectedMessages]);
+    }, [projectedMessages, session.id]);
 
     const getSelectableStoredMessageId = useCallback((msg: RenderChatMessage): string | null => {
         const id = msg.displaySourceId || msg.id;
@@ -6046,15 +6257,21 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setMessages(nextMessages);
     }, [session.id, stopLoadMoreAnchorTracking]);
 
-    // Shared handler: reload messages + re-trigger scroll-to-bottom after call ends
-    const returnFromCall = (hide: () => void) => {
-        hide();
-        setCallMinimized(false);
-        needsInitialScrollRef.current = true;
-        prevMsgCountRef.current = 0;
-        syncMessagesFromStorage();
-        triggerReply();
-    };
+    // 通话挂断的收尾：通话屏已提升到全局 CallLayer，聊天室不再是它的父级、
+    // 收不到 onEnd 回调。全局层在挂断时广播 chat-call-ended，这里只做界面刷新
+    //（通话留痕已由通话屏落库）；「让角色回应一次」由 desktop-shell 统一触发，
+    // 这样即使挂断时聊天页已经卸载（在桌面 / 别的 App 里），角色回应也不会丢。
+    useEffect(() => {
+        const handler = (e: Event) => {
+            const detail = (e as CustomEvent<{ sessionId?: string }>).detail;
+            if (detail?.sessionId !== session.id) return;
+            needsInitialScrollRef.current = true;
+            prevMsgCountRef.current = 0;
+            syncMessagesFromStorage();
+        };
+        window.addEventListener("chat-call-ended", handler);
+        return () => window.removeEventListener("chat-call-ended", handler);
+    }, [session.id, syncMessagesFromStorage]);
 
     const editingMessage = editingMessageId ? messages.find(m => m.id === editingMessageId) : null;
     const editingSystemInstruction = editingMessage ? isSystemInstructionMessage(editingMessage) : false;
@@ -6082,38 +6299,11 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         </button>
     );
 
-    // 群聊通话没有缩小悬浮窗，维持原有的整屏早退渲染
-    if (showVoiceCall && session.isGroup && groupCharacters.length > 0) {
-        return (
-            <GroupCallScreen
-                type="voice"
-                session={session}
-                characters={groupCharacters}
-                initiator={callInitiator}
-                initiatorName={callInitiatorName}
-                onEnd={() => returnFromCall(() => setShowVoiceCall(false))}
-            />
-        );
-    }
-
-    if (showVideoCall && session.isGroup && groupCharacters.length > 0) {
-        return (
-            <GroupCallScreen
-                type="video"
-                session={session}
-                characters={groupCharacters}
-                initiator={callInitiator}
-                initiatorName={callInitiatorName}
-                onEnd={() => returnFromCall(() => setShowVideoCall(false))}
-            />
-        );
-    }
-    // 单聊语音/视频通话改为在下方主返回内联渲染（而非提前 return），
-    // 这样缩小为悬浮窗时聊天页与通话组件可以同时挂载，通话状态（计时/字幕）不会丢失。
+    // 群聊与单聊的通话界面都由全局 CallLayer 渲染，聊天室不再提前 return。
 
     const chatRoomBackgroundStyle = {
-        backgroundColor: chatBgColor,
-        "--chat-room-bg": chatBgColor,
+        backgroundColor: "var(--c-page-body-bg, #f1f2f6)",
+        "--chat-room-bg": "var(--c-page-body-bg, #f1f2f6)",
         ...(bgImageResolved ? {
             backgroundImage: `url(${bgImageResolved})`,
             backgroundPosition: "center",
@@ -6192,8 +6382,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         onClick={() => {
                                             cancelFollowUp(session.id);
                                             setShowHeaderCallMenu(false);
-                                            setCallInitiator("user");
-                                            setShowVoiceCall(true);
+                                            startCall({ sessionId: session.id, characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""), kind: "voice", initiator: "user" });
                                         }}
                                     >
                                         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -6209,8 +6398,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                         onClick={() => {
                                             cancelFollowUp(session.id);
                                             setShowHeaderCallMenu(false);
-                                            setCallInitiator("user");
-                                            setShowVideoCall(true);
+                                            startCall({ sessionId: session.id, characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""), kind: "video", initiator: "user" });
                                         }}
                                     >
                                         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3Z" /></svg>
@@ -6463,8 +6651,15 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     const vcGroup = voiceCallGroups.groups.find(g => g.startIdx === idx);
                     if (vcGroup) {
                         const isExpanded = expandedVoiceCallIds.has(vcGroup.startId);
-                        const groupMessages = projectedMessages.slice(vcGroup.startIdx, vcGroup.endIdx + 1);
-                        const chatCount = groupMessages.filter(m => uiRole(m) !== "system").length;
+                        // 展开只渲染这条通话自己的消息（memberIndices）。
+                        // 早先按 [startIdx, endIdx] 整段切片，会把通话期间在聊天室发的
+                        // 消息也塞进通话面板里，看着像「聊天室消息被归为通话记录」（用户实报）。
+                        const groupMessages = vcGroup.memberIndices
+                            .map(i => projectedMessages[i])
+                            .filter(Boolean) as RenderChatMessage[];
+                        // 条数用全量统计（vcGroup.chatCount）：窗口只加载了几十条，
+                        // 按窗口算的话 700 分钟的通话会显示成「12条消息」，严重失真。
+                        const chatCount = vcGroup.chatCount;
                         return (
                             <div key={`vc-${vcGroup.startId}`} className="flex flex-col gap-2">
                                 <div
@@ -6501,7 +6696,19 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                             <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
                                         </svg>
                                     )}
-                                    <span>{vcGroup.callType === "video" ? "视频通话" : "语音通话"}{vcGroup.duration ? ` ${vcGroup.duration}` : ""}{chatCount > 0 ? ` · ${chatCount}条消息` : ""}</span>
+                                    {/* 补偿显示：通话被聊天室消息切断后会分成多段，但每一段都要能
+                                        看出这通电话的全貌——否则用户从第 2 段开始看，就不知道
+                                        总共打了多久、聊了多少条了。全程总时长与总条数放在每段上，
+                                        段落编号用来表明「这是一通电话的第几段」。 */}
+                                    <span>
+                                        {vcGroup.callType === "video" ? "视频通话" : "语音通话"}
+                                        {vcGroup.duration ? ` · 全程${vcGroup.duration}` : ""}
+                                        {` · 共${vcGroup.totalChatCount}条`}
+                                        {vcGroup.segmentCount > 1 ? ` · 第${vcGroup.segmentIndex}/${vcGroup.segmentCount}段` : ""}
+                                        {/*「无结束记录」只标在最后一段：前面几段后面还有内容，
+                                           标在每段上会让人以为每段都没结束。*/}
+                                        {vcGroup.interrupted && vcGroup.segmentIndex === vcGroup.segmentCount ? " · 无结束记录" : ""}
+                                    </span>
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
                                         className="ui-chevron-down-flip" {...(isExpanded ? { "data-open": "" } : {})}>
                                         <polyline points="6 9 12 15 18 9" />
@@ -7143,8 +7350,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
 	                onCloseTheaterMode={closeTheaterMode}
 	                onOpenRichModal={(modal) => { setShowPlusMenu(false); if ((modal as string) === "listening") setShowMusicPanel(true); else setRichModal(modal); }}
                 onOpenCustomPlusAction={handleOpenCustomPlusAction}
-                onStartVideoCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVideoCall(true); }}
-                onStartVoiceCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); setCallInitiator("user"); setShowVoiceCall(true); }}
+                onStartVideoCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); startCall({ sessionId: session.id, characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""), kind: "video", initiator: "user" }); }}
+                onStartVoiceCall={() => { cancelFollowUp(session.id); setShowPlusMenu(false); startCall({ sessionId: session.id, characterId: session.isGroup ? "" : (resolveSessionCharacterId(session) || ""), kind: "voice", initiator: "user" }); }}
                 onReversePhone={() => { cancelFollowUp(session.id); clearStuckGeneration(); setShowPlusMenu(false); if (!reverseInvitation) setReverseInvitation({}); }}
                 onSendText={handleSendText}
                 onStopGeneration={clearStuckGeneration}
@@ -7214,7 +7421,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 wrapperRef.current.parentElement
             )}
 
-            {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
+            {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || sessionCallActive || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
             {reversePhone && !inspection && <ReversePhoneLayer><ReversePhoneApp initialCharacterId={session.contactId} resumeSessionId={reversePhone.resumeId} autoContinue={reversePhone.autoContinue} initialReplayId={reversePhone.replayId} initialPanel={reversePhone.replayId?"history":undefined} onClose={closeReversePhone} /></ReversePhoneLayer>}
             {activeCustomChatPlus && activeCustomChatPlus.presentation === "none" && (
                 <div className="chat-custom-app-headless" aria-hidden="true">
@@ -7695,35 +7902,8 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 </div>
             )}
 
-            {/* 单聊语音/视频通话：内联挂载（而非提前 return），使缩小为悬浮窗时通话组件
-                不被卸载，计时/字幕等状态得以保留；组件内部依据 minimized 决定渲染
-                全屏界面还是左侧悬浮窗 */}
-            {/* 通话层挂到聊天室的父容器，脱离 session 自定义 CSS 的作用域。
-                这样用户美化 header/footer、定位和 z-index 时不会遮挡通话顶栏/底栏。 */}
-            {wrapperRef.current?.parentElement && showVoiceCall && character && createPortal(
-                <VoiceCallScreen
-                    session={session}
-                    character={character}
-                    initiator={callInitiator}
-                    minimized={callMinimized}
-                    onMinimize={() => setCallMinimized(true)}
-                    onRestore={() => setCallMinimized(false)}
-                    onEnd={() => returnFromCall(() => setShowVoiceCall(false))}
-                />,
-                wrapperRef.current.parentElement,
-            )}
-            {wrapperRef.current?.parentElement && showVideoCall && character && createPortal(
-                <VideoCallScreen
-                    session={session}
-                    character={character}
-                    initiator={callInitiator}
-                    minimized={callMinimized}
-                    onMinimize={() => setCallMinimized(true)}
-                    onRestore={() => setCallMinimized(false)}
-                    onEnd={() => returnFromCall(() => setShowVideoCall(false))}
-                />,
-                wrapperRef.current.parentElement,
-            )}
+            {/* 通话界面已提升到 desktop-shell 的 CallLayer 常驻渲染：
+                切会话、回桌面、开别的 App 都不中断通话。 */}
 
             {!inspection && !offlineMode && <ListeningStatus sessionId={session.id} name={session.isGroup ? session.groupName || "群聊" : character?.name || "对方"} avatar={effectiveCharacterAvatar || undefined} onOpen={() => setShowMusicPanel(true)} />}
             {showMusicPanel && !inspection && wrapperRef.current?.parentElement && createPortal(

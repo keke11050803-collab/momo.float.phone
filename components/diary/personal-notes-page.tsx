@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BookOpenText, ChevronLeft, Eye, Plus, Send, StickyNote, Trash2, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { formatIsoDate } from "@/lib/calendar-utils";
-import { loadDiaryEntryFontAssetId, loadDiaryEntryFontScale } from "@/lib/diary-entry-storage";
+import { loadDiaryEntryFontScale, resolveDiaryFontAssetForCharacter } from "@/lib/diary-entry-storage";
 import { getThemeAssetDataUrl } from "@/lib/theme-storage";
 import { repairFontDataUrl } from "@/lib/font-asset";
 import { PersonalNoteActionDialog, type NoteAction } from "./personal-note-actions";
@@ -189,14 +189,18 @@ export function PersonalNotesPage({ kind, identityId, onBack, onNotice }: {
   }, [identityId, kind]);
 
   useEffect(() => {
-    const assetId = isDiary ? loadDiaryEntryFontAssetId() : null;
-    if (!assetId) return;
+    // 日记字体按角色走：这个角色的「我的日记」用它自己那只字体。
+    const assetId = isDiary ? resolveDiaryFontAssetForCharacter(identityId) : null;
+    if (!assetId) {
+      setFontDataUrl(null);
+      return;
+    }
     let active = true;
     void getThemeAssetDataUrl(assetId).then(url => {
       if (active) setFontDataUrl(url ? repairFontDataUrl(url) : null);
     }).catch(() => {});
     return () => { active = false; };
-  }, [isDiary]);
+  }, [isDiary, identityId]);
 
   useEffect(() => {
     if (!editorOpen) {

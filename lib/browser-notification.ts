@@ -6,7 +6,7 @@ import { loadChatAppSettings } from "./chat-storage";
 let _notifCounter = 0;
 
 /** 安卓壳暴露的原生桥（见 android-shell MainActivity.ShellBridge）。 */
-type ShellNotificationBridge = { notify?: (title: string, body: string) => void };
+type ShellNotificationBridge = { notify?: (...args: unknown[]) => unknown };
 
 function getShellBridge(): ShellNotificationBridge | null {
     if (typeof window === "undefined") return null;
@@ -84,7 +84,7 @@ function constructNotification(title: string, payload: NotificationOptions): voi
  */
 export function sendBrowserNotification(
     title: string,
-    options?: { body?: string; icon?: string },
+    options?: { body?: string; icon?: string; sessionId?: string },
 ): void {
     if (!isNotificationEnabled()) return;
     if (!document.hidden) return;
@@ -92,10 +92,20 @@ export function sendBrowserNotification(
     // 安卓壳：WebView 没有 Notification API，直接调原生桥弹系统通知。
     const shell = getShellBridge();
     if (shell?.notify) {
+        const notify = shell.notify;
+        const body = options?.body || "";
+        // 壳的签名随版本变：1.0.30 起是 (title, body, avatarUrl, sessionId)，之前只有
+        // 两个参数。桥是按「参数个数」反射找方法的，个数对不上就直接报错——
+        // 1.0.30 就是这么把通知全弄哑的（网页传两个、壳要四个）。
+        // 先按新签名调，失败再退回旧签名，两边都能通。
         try {
-            shell.notify(title, options?.body || "");
+            notify(title, body, options?.icon || "", options?.sessionId || null);
         } catch {
-            /* 桥调用失败就静默放弃，不影响聊天主流程 */
+            try {
+                notify(title, body);
+            } catch {
+                /* 桥调用失败就静默放弃，不影响聊天主流程 */
+            }
         }
         return;
     }

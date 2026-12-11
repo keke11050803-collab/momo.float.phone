@@ -751,7 +751,7 @@ export function resolveConfiguredImageGenerationSettings(characterId?: string, a
   return applyImageGenerationBinding(loadImageGenerationSettings(), resolveBinding(loadBindingConfig(), characterId, appId).imageConfigId);
 }
 
-export async function generateImageFromConfiguredApi(params: {
+async function generateImageFromConfiguredApiInternal(params: {
   description: string;
   characterId?: string;
   /** 内容所属 APP；用于按“角色 > APP > 全局”解析生图方案。 */
@@ -761,6 +761,10 @@ export async function generateImageFromConfiguredApi(params: {
   includeUserReferenceImage?: boolean;
   referenceSelection?: ImageReferenceSelection;
   explicitReferenceImage?: string;
+  /** 多角色/群聊合影：参与角色 id 列表 */
+  characterIds?: string[];
+  referenceImageDataUrl?: string;
+  participantIds?: string[];
   explicitReferenceImages?: readonly { dataUrl: string; label: string }[];
   composition?: "no-people" | "explicit-people";
   portraitOutput?: boolean;
@@ -969,4 +973,97 @@ export function hasUserReferenceImage(characterId?: string, appId = "chat"): boo
   if (!identityId) return false;
   const ref = loadImageGenerationSettings().userReferences?.[identityId];
   return Boolean(ref?.assetId && ref.enabled !== false);
+}
+
+type ImageGenerationCallRecord = {
+  id: string;
+  startedAt: string;
+  durationMs: number;
+  appId?: string;
+  provider: string;
+  model: string;
+  participantIds: string[];
+  participantNames: string[];
+  referenceImageMode: string;
+  usedReferenceImage: boolean;
+  referenceImageCount?: number;
+  referenceImageLabels?: string[];
+  prompt: string;
+  status: "success" | "failed" | "skipped";
+  error?: string;
+};
+
+const IMAGE_GENERATION_CALLS_KEY = "ai_phone_image_generation_calls_v1";
+
+/** 本地、有上限的生图诊断记录。绝不记录 API 凭据与请求头。 */
+export function loadImageGenerationCallRecords(): ImageGenerationCallRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const value = JSON.parse(window.localStorage.getItem(IMAGE_GENERATION_CALLS_KEY) || "[]");
+    return Array.isArray(value) ? value.slice(0, 80) as ImageGenerationCallRecord[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function clearImageGenerationCallRecords(): void {
+  if (typeof window !== "undefined") window.localStorage.removeItem(IMAGE_GENERATION_CALLS_KEY);
+}
+
+function saveImageGenerationCallRecord(record: ImageGenerationCallRecord): void {
+  if (typeof window === "undefined") return;
+  try {
+    const next = [record, ...loadImageGenerationCallRecords()].slice(0, 80);
+    window.localStorage.setItem(IMAGE_GENERATION_CALLS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event("image-generation-diagnostics-updated"));
+  } catch (error) {
+    console.warn("[ImageGeneration] diagnostics write failed", error);
+  }
+}
+
+export async function generateImageFromConfiguredApi(params: Parameters<typeof generateImageFromConfiguredApiInternal>[0]): Promise<ImageGenerationResult | null> {
+  const started = Date.now();
+  const startedAt = new Date(started).toISOString();
+  const settings = params.settings ?? resolveConfiguredImageGenerationSettings(params.characterId, params.appId);
+  const participantIds = Array.from(new Set([
+    ...(params.participantIds ?? []),
+    ...(params.characterIds ?? []),
+    ...(params.characterId ? [params.characterId] : []),
+  ])).slice(0, 16);
+  const openAiModel = settings.openaiPresets?.find(item => item.id === settings.activeOpenAiPresetId)?.model
+    ?? settings.openaiPresets?.[0]?.model;
+  const naiModel = settings.novelai?.presets?.find(item => item.id === settings.novelai?.activePresetId)?.model
+    ?? settings.novelai?.presets?.[0]?.model;
+  const referenceImageMode = ((settings as { referenceImageMode?: string }).referenceImageMode) || "automatic";
+  const baseRecord: Omit<ImageGenerationCallRecord, "durationMs" | "status" | "prompt" | "usedReferenceImage"> = {
+    id: "image-call-" + started.toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+    startedAt,
+    appId: params.appId,
+    provider: settings.provider || "unknown",
+    model: settings.provider === "novelai" ? (naiModel || "unknown") : (openAiModel || settings.model || "unknown"),
+    participantIds,
+    participantNames: participantIds.map(id => id === "__user__" ? "用户本人" : id),
+    referenceImageMode,
+  };
+  try {
+    const result = await generateImageFromConfiguredApiInternal(params);
+    saveImageGenerationCallRecord({
+      ...baseRecord,
+      durationMs: Date.now() - started,
+      status: result ? "success" : "skipped",
+      prompt: result?.prompt?.slice(0, 6000) || params.description.slice(0, 6000),
+      usedReferenceImage: result?.usedReferenceImage === true,
+    });
+    return result;
+  } catch (error) {
+    saveImageGenerationCallRecord({
+      ...baseRecord,
+      durationMs: Date.now() - started,
+      status: "failed",
+      prompt: params.description.slice(0, 6000),
+      usedReferenceImage: Boolean(params.referenceImageDataUrl || params.useReferenceImage),
+      error: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+    });
+    throw error;
+  }
 }

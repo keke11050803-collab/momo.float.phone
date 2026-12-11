@@ -2,6 +2,8 @@
 
 import { Info, ShieldAlert, Heart } from "lucide-react";
 
+import { ShellBridgeCheck } from "./shell-bridge-check";
+
 export function AboutDeclaration() {
     return (
         <div className="flex flex-col gap-5 h-full">
@@ -37,6 +39,7 @@ export function AboutDeclaration() {
                     <span className="menu-label flex-1">支持开发者</span>
                     <span className="menu-desc !mt-0">请我喝杯咖啡</span>
                 </button>
+                <ShellBridgeCheck />
             </div>
 
         </div>

@@ -431,7 +431,7 @@ export function getEnabledTools(appId?: string): EnabledTool[] {
             parameterSchema: "{}",
             source: "mcp_server",
             sourceId: s.id,
-            mcpTools: s.discoveredTools || [],
+            mcpTools: (s.discoveredTools || []).filter(t => t.enabled !== false),
         });
     }
 

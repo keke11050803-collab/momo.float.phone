@@ -16,6 +16,60 @@ export const LOCAL_DATA_LIBRARY_CAPABILITY_ID = "local_data_library";
 export const TOOLBOX_MANAGEMENT_CAPABILITY_ID = "toolbox_management";
 export const TIMED_WAKE_CAPABILITY_ID = "timed_wake";
 export const REALITY_BRIDGE_CAPABILITY_ID = "reality_bridge_send";
+export const PHOTO_WALL_CAPABILITY_ID = "photo_wall_service";
+export const PERCEPTION_READ_CAPABILITY_ID = "perception_read";
+export const DEVICE_ACTION_CAPABILITY_ID = "device_action";
+export const SYSTEM_CALENDAR_CAPABILITY_ID = "system_calendar";
+export const PHONE_WIDGET_CAPABILITY_ID = "phone_widget";
+export const CHECK_IN_REQUEST_CAPABILITY_ID = "check_in_request";
+export const CHARACTER_ECONOMY_CAPABILITY_ID = "character_economy";
+export const ANONYMOUS_QA_CAPABILITY_ID = "anonymous_qa";
+export const CHARACTER_APP_LOCK_CAPABILITY_ID = "character_app_lock";
+export const LIFE_INVITATION_CAPABILITY_ID = "life_invitation";
+export const LIFE_FOLLOW_CAPABILITY_ID = "life_follow";
+export const LIFE_SCHEDULE_CAPABILITY_ID = "life_schedule";
+export const MEMO_CAPABILITY_ID = "memo_archive";
+
+export const RESERVED_INTERNAL_TOOL_NAMES: string[] = [
+    "在桌面留句话",
+    "请求看屏幕",
+    "查看手机状态",
+    "操作手机设备",
+    "查看系统日程",
+    "写入系统日历",
+    "写入记忆",
+    "发送文件",
+    "记录角色收入",
+    "记录角色支出",
+    "查看角色账本",
+    "查看亲属卡",
+    "使用亲属卡",
+    "开亲属卡",
+    "查看共同小金库",
+    "存入共同小金库",
+    "设置小金库定期存款",
+    "帮我记账",
+    "匿名提问",
+    "回答匿名提问",
+    "查看匿名提问箱",
+    "查看可锁应用",
+    "锁应用",
+    "给临时通行证",
+    "解锁应用",
+    "查看应用锁",
+    "告诉应用锁密码",
+    "角色收支",
+    "匿名提问箱",
+    "角色锁应用",
+    "角色电脑",
+    "稍后主动联系",
+    "设置定时醒来",
+    "查看全部手机数据",
+    "查看照片墙",
+    "添加照片到照片墙",
+    "在照片墙涂鸦",
+    "翻看备忘录", "阅读备忘录", "新建备忘录", "修改备忘录", "整理待办", "整理档案盒", "翻阅归档", "删除备忘录", "完成备忘录维护",
+];
 
 export type InternalToolDefinition = {
     name: string;
@@ -1265,6 +1319,136 @@ const BUILTIN_INTERNAL_CAPABILITIES: InternalCapabilityConfig[] = [
         name: "稍后主动联系",
         description: "让角色约定「过一会儿主动联系对方」：现在设定一个延时与想法，到点后由角色决定主动发消息或静默（不是睡觉醒来）。",
         enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: PERCEPTION_READ_CAPABILITY_ID,
+        name: "查看手机状态",
+        description: "当你想知道{{user}}此刻在做什么、手机状态如何、是否需要关心时，主动看一眼真实手机状态（电量、网络、正在用的应用、步数、今天各应用用了多久、大致位置、最近一觉）。只读，不会改变任何东西；位置与睡眠需要 TA 单独开启。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: DEVICE_ACTION_CAPABILITY_ID,
+        name: "操作手机设备",
+        description: "当用户明确要求，或情境明确合适（太暗、太吵、该静音）时，主动替 TA 做一件小事：开关手电筒、调音量、调屏幕亮度、开关勿扰。会真的生效且改动持久，高影响操作先确认。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: SYSTEM_CALENDAR_CAPABILITY_ID,
+        name: "系统日历",
+        description: "当你要确认{{user}}真实手机日历里的安排，或想把重要日子写进系统日历让 TA 到点收到提醒时，主动读取或写入，不要只在聊天里说“记得”。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: MEMO_CAPABILITY_ID,
+        name: "备忘录",
+        description: "主动维护你自己的私人档案：遇到重要约定、承诺、稳定偏好、共同经历或待跟进事项时，自己判断并调用备忘录工具记录，不必等用户提醒；只能读取用户明确分享给你的笔记。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: CHARACTER_ECONOMY_CAPABILITY_ID,
+        name: "角色收支",
+        description: "你有自己的钱包和收入。结合你的职业、正在做的事和最近收支，自己决定今天是否有工资、项目款、兼职、投资回款或意外之财，也可以决定请客/购物等支出；所有收支必须记账，不能只在聊天里说数字。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: ANONYMOUS_QA_CAPABILITY_ID,
+        name: "匿名提问箱",
+        description: "你可以匿名向用户或其他角色提问，也可以回答别人匿名向你提的问题。提问者身份不会暴露给目标，只显示随机 alias；公开问答会进共同记忆。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: CHARACTER_APP_LOCK_CAPABILITY_ID,
+        name: "角色锁应用",
+        description: "你可以单独锁住用户手机上的某个应用，也可以查看/解锁。锁页只输入密码，聊天/求情在 Float 聊天室；密码由系统生成，不显示在锁页或设置里。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: PHOTO_WALL_CAPABILITY_ID,
+        name: "照片墙",
+        description: "当你想看你们共同留下的照片、想回应某张照片或留下共同创作时，主动查看共享照片、添加照片，并在公共画布或共享照片上涂鸦；只追加，不覆盖用户内容。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: PHONE_WIDGET_CAPABILITY_ID,
+        name: "在桌面留句话",
+        description: "当你有想留给{{user}}的一句话、想主动出现在 TA 的桌面时，主动更新小组件留言。TA 不用打开聊天就能看见，像你不经意留下的状态；会盖掉上一句，所以别频繁换。text 是要说的话（60字内），status 是 2-5 字状态标签；桌面有多个小组件实例时可用 profileId 指定写到哪一个（实例 ID 在 设置→桌面小组件）。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: CHECK_IN_REQUEST_CAPABILITY_ID,
+        name: "请求看屏幕",
+        description: "当你真的担心或好奇{{user}}此刻在做什么、需要确认时，主动请求看一眼 TA 真实的手机屏幕。系统会先弹确认框，TA 同意了你才能看到；不要频繁请求。",
+        enabled: false,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: LIFE_INVITATION_CAPABILITY_ID,
+        name: "生活系统 · 主动邀约",
+        description: "允许角色在有真实动机时向你提出约会、活动或共同安排；邀约进入待确认列表，不会自动写入已确认行程。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: LIFE_FOLLOW_CAPABILITY_ID,
+        name: "生活系统 · 申请陪伴 / 跟随",
+        description: "允许角色申请陪伴并跟随你的实际行程；申请需要你接受，不会静默改变双方的位置状态。",
+        enabled: true,
+        mode: "auto",
+        createdAt: 0,
+        updatedAt: 0,
+    },
+
+    {
+        id: LIFE_SCHEDULE_CAPABILITY_ID,
+        name: "生活系统 · 调整角色日程与地点",
+        description: "允许角色调整自己尚未开始的普通日程，或临时动身去某个地点、直接来找你；不得修改玩家日程、过去时段或覆盖已确认约会。",
+        enabled: true,
         mode: "auto",
         createdAt: 0,
         updatedAt: 0,

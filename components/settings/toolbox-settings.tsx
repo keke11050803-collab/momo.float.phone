@@ -10,7 +10,9 @@ import type {
     RestToolConfig,
     RestToolPackageConfig,
     McpServerConfig,
+    McpDiscoveredTool,
     InternalCapabilityConfig,
+    McpToolUsageLevel,
 } from "@/lib/settings-types";
 import {
     loadCompositeTools, saveCompositeTools, createCompositeTool,
@@ -35,6 +37,7 @@ import {
 } from "@/lib/internal-capability-storage";
 import { discoverMcpTools, startMcpOAuth } from "@/lib/tool-executor";
 import { getMaxToolRounds, loadChatAppSettings, saveChatAppSettings } from "@/lib/chat-storage";
+import { loadToolUsageTable, setToolUsageLevel, toolUsageKey, type ToolUsageTable } from "@/lib/tool-usage-level";
 import { SettingsContext } from "@/components/phone-settings-app";
 import { Toggle, Input, Textarea, Select } from "@/components/ui/form";
 import { ConfirmDialog, ContentDialog } from "@/components/ui/modal";
@@ -58,6 +61,17 @@ type ToolboxExportFile = {
 };
 
 type CustomAppToolEntry = RegisteredCustomAppExtension<CustomAppToolDefinition>;
+
+/** 使用档位分组里的一行 */
+type UsageTierRow = {
+    key: string;
+    name: string;
+    level: McpToolUsageLevel;
+    enabled: boolean;
+    indent?: boolean;
+    onToggle: (next: boolean) => void;
+    onLevel: (next: McpToolUsageLevel) => void;
+};
 
 function createImportedToolId(prefix: string): string {
     return `${prefix}_import_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -116,6 +130,7 @@ export function ToolboxSettings() {
     const [editCompositePackageId, setEditCompositePackageId] = useState<string | null>(null);
     const [editCompositeId, setEditCompositeId] = useState<string | null>(null);
     const [editMcpId, setEditMcpId] = useState<string | null>(null);
+    const [expandedMcpTool, setExpandedMcpTool] = useState<string | null>(null);
     const [editInternalId, setEditInternalId] = useState<string | null>(null);
     const [editCustomAppToolKey, setEditCustomAppToolKey] = useState<string | null>(null);
     // Draft for new items (not yet persisted)
@@ -137,7 +152,11 @@ export function ToolboxSettings() {
     const [toolboxImportError, setToolboxImportError] = useState<string | null>(null);
     const [expandedCompositePackageIds, setExpandedCompositePackageIds] = useState<Set<string>>(() => new Set());
     const [expandedCustomAppGroupIds, setExpandedCustomAppGroupIds] = useState<Set<string>>(() => new Set());
+    const [expandedMcpServerIds, setExpandedMcpServerIds] = useState<Set<string>>(() => new Set());
+    const [mcpToolQuery, setMcpToolQuery] = useState("");
     const [maxToolRounds, setMaxToolRounds] = useState(() => getMaxToolRounds());
+    const [usageTable, setUsageTable] = useState<ToolUsageTable>(() => loadToolUsageTable());
+    const [usageExpanded, setUsageExpanded] = useState(false);
 
     const handleMaxToolRoundsChange = (value: number) => {
         const settings = loadChatAppSettings();
@@ -175,6 +194,15 @@ export function ToolboxSettings() {
             const next = new Set(prev);
             if (next.has(appId)) next.delete(appId);
             else next.add(appId);
+            return next;
+        });
+    }
+
+    function toggleMcpServerExpanded(id: string) {
+        setExpandedMcpServerIds(prev => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
             return next;
         });
     }
@@ -377,11 +405,22 @@ export function ToolboxSettings() {
         setIsDiscovering(true);
         try {
             const tools = await discoverMcpTools(server.url, server);
+            // 合并：用户手改过的描述保留，新发现的原版存进 originalDescription
+            const prevMap = new Map((server.discoveredTools || []).map(t => [t.name, t]));
+            const merged = tools.map(t => {
+                const prev = prevMap.get(t.name);
+                const edited = prev?.originalDescription !== undefined && prev.description !== prev.originalDescription;
+                return {
+                    ...t,
+                    description: edited ? prev!.description : t.description,
+                    originalDescription: prev?.originalDescription ?? t.description,
+                };
+            });
             // Update draft or persisted server
             if (draftMcp?.id === server.id) {
-                setDraftMcp(prev => prev ? { ...prev, discoveredTools: tools } : prev);
+                setDraftMcp(prev => prev ? { ...prev, discoveredTools: merged } : prev);
             } else {
-                updateMcpServer(server.id, { discoveredTools: tools });
+                updateMcpServer(server.id, { discoveredTools: merged });
             }
         } catch (e) {
             setMcpNotice({ title: "发现工具失败", message: e instanceof Error ? e.message : "发现失败", error: true });
@@ -794,6 +833,180 @@ export function ToolboxSettings() {
         : null;
     const exportEntries = buildExportEntries();
 
+    function changeUsageLevel(key: string, level: McpToolUsageLevel) {
+        setUsageTable(setToolUsageLevel(key, level));
+    }
+
+    function updateMcpToolInList(serverId: string, toolName: string, patch: Partial<McpDiscoveredTool>) {
+        persistMcp(mcpServers.map(server => server.id !== serverId ? server : {
+            ...server,
+            discoveredTools: (server.discoveredTools || []).map(tool => tool.name === toolName ? { ...tool, ...patch } : tool),
+        }));
+    }
+
+    function updateInternalEnabledInList(id: string, next: boolean) {
+        const item = internalCapabilities.find(cap => cap.id === id);
+        if (!item) return;
+        updateInternalCapability(id, {
+            enabled: next,
+            mode: next
+                ? (isAutoOnlyInternalCapability(id) ? "auto" : (item.mode === "off" ? defaultInternalMode(id) : item.mode))
+                : "off",
+        });
+    }
+
+    // 只列开着的：关掉的工具不在这里重复出现
+    const usageTierRows: UsageTierRow[] = [];
+
+    for (const tool of singleRestTools) {
+        const key = toolUsageKey("rest", tool.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: tool.name,
+            enabled: tool.enabled !== false,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateRestTool(tool.id, { enabled: v }),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+    }
+    for (const pkg of restPackages) {
+        if (pkg.enabled === false) continue;
+        const key = toolUsageKey("rest_package", pkg.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: pkg.name,
+            enabled: true,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateRestPackage(pkg.id, { enabled: v }),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+        for (const child of restTools.filter(t => t.packageId === pkg.id)) {
+            if (child.enabled === false) continue;
+            const childKey = toolUsageKey("rest", child.id);
+            usageTierRows.push({
+                key: `row_${childKey}`,
+                name: child.name,
+                indent: true,
+                enabled: true,
+                level: usageTable[childKey] ?? "normal",
+                onToggle: v => updateRestTool(child.id, { enabled: v }),
+                onLevel: level => changeUsageLevel(childKey, level),
+            });
+        }
+    }
+
+    for (const tool of singleCompositeTools) {
+        const key = toolUsageKey("composite", tool.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: tool.name,
+            enabled: tool.enabled !== false,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateCompositeTool(tool.id, { enabled: v }),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+    }
+    for (const pkg of compositePackages) {
+        if (pkg.enabled === false) continue;
+        const key = toolUsageKey("composite_package", pkg.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: pkg.name,
+            enabled: true,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateCompositePackage(pkg.id, { enabled: v }),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+        for (const child of compositeTools.filter(t => t.packageId === pkg.id)) {
+            if (child.enabled === false) continue;
+            const childKey = toolUsageKey("composite", child.id);
+            usageTierRows.push({
+                key: `row_${childKey}`,
+                name: child.name,
+                indent: true,
+                enabled: true,
+                level: usageTable[childKey] ?? "normal",
+                onToggle: v => updateCompositeTool(child.id, { enabled: v }),
+                onLevel: level => changeUsageLevel(childKey, level),
+            });
+        }
+    }
+
+    for (const server of mcpServers) {
+        if (server.enabled === false) continue;
+        const key = toolUsageKey("mcp_server", server.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: server.name,
+            enabled: true,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateMcpServer(server.id, { enabled: v }),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+        for (const tool of server.discoveredTools || []) {
+            if (tool.enabled === false) continue;
+            usageTierRows.push({
+                key: `row_mcp_${server.id}_${tool.name}`,
+                name: tool.name,
+                indent: true,
+                enabled: true,
+                level: tool.usageLevel ?? "normal",
+                onToggle: v => updateMcpToolInList(server.id, tool.name, { enabled: v }),
+                onLevel: level => updateMcpToolInList(server.id, tool.name, { usageLevel: level }),
+            });
+        }
+    }
+
+    for (const item of internalCapabilities) {
+        if (item.id === AGENT_COMPUTER_CAPABILITY_ID) continue;
+        const on = item.enabled && item.mode !== "off";
+        if (!on) continue;
+        const key = toolUsageKey("internal", item.id);
+        usageTierRows.push({
+            key: `row_${key}`,
+            name: item.name,
+            enabled: true,
+            level: usageTable[key] ?? "normal",
+            onToggle: v => updateInternalEnabledInList(item.id, v),
+            onLevel: level => changeUsageLevel(key, level),
+        });
+    }
+
+    for (const group of customAppToolGroups) {
+        const first = group[0];
+        const liveTools = group.filter(tool => isCustomAppToolEnabled(tool));
+        if (liveTools.length === 0) continue;
+        const pkgKey = toolUsageKey("custom_app_package", first.appId);
+        if (liveTools.length > 1) {
+            usageTierRows.push({
+                key: `row_${pkgKey}`,
+                name: `${first.appName}工具`,
+                enabled: true,
+                level: usageTable[pkgKey] ?? "normal",
+                onToggle: v => { void updateCustomAppToolGroupEnabled(group, v); },
+                onLevel: level => changeUsageLevel(pkgKey, level),
+            });
+        }
+        for (const tool of liveTools) {
+            const key = toolUsageKey("custom_app", customAppToolKey(tool));
+            usageTierRows.push({
+                key: `row_${key}`,
+                name: tool.name,
+                indent: liveTools.length > 1,
+                enabled: true,
+                level: usageTable[key] ?? "normal",
+                onToggle: v => { void updateCustomAppToolEnabled(tool, v); },
+                onLevel: level => changeUsageLevel(key, level),
+            });
+        }
+    }
+
+    const usageCounts = { high: 0, normal: 0, low: 0 };
+    for (const row of usageTierRows) {
+        if (row.indent) continue;
+        usageCounts[row.level] += 1;
+    }
+
     return (
         <div className="flex flex-col gap-[24px] h-full">
             <input
@@ -818,6 +1031,58 @@ export function ToolboxSettings() {
                     </Select>
                 </div>
             </div>
+
+            {/* 使用档位：外挂表，不改工具本身 */}
+            <div className="flex justify-between items-center gap-3">
+                <p className="settings-menu-section-title">使用档位</p>
+                <span className="menu-desc !mt-0">高 {usageCounts.high} · 中 {usageCounts.normal} · 低 {usageCounts.low}</span>
+            </div>
+
+            <button
+                type="button"
+                onClick={() => setUsageExpanded(v => !v)}
+                aria-expanded={usageExpanded}
+                className="ui-group-card !flex-row !items-center w-full text-left"
+            >
+                <span className="shrink-0 text-gray-500">
+                    {usageExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                </span>
+                <div className="flex-1 min-w-0 flex flex-col gap-1">
+                    <span className="menu-label">怎么分档</span>
+                    <span className="menu-desc !mt-0 !whitespace-normal">高的遇到相关场景自己就上；中的跟原来一样；低的只在明确需要时用。不点算中。</span>
+                </div>
+            </button>
+
+            {usageExpanded && (
+                <div className="flex flex-col gap-2">
+                    <span className="menu-desc !mt-0">只列开着的工具；在这关掉它就从列表消失，要再开去上面各分组。</span>
+                    {usageTierRows.length === 0 ? (
+                        <div className="ui-empty-compact">
+                            <span className="menu-desc">现在没有已启用的工具</span>
+                        </div>
+                    ) : usageTierRows.map(row => (
+                        <div key={row.key} className={`ui-group-card !flex-row !items-center ${row.indent ? "ml-3" : ""}`}>
+                            <div className="flex-1 min-w-0 flex flex-col gap-1">
+                                <span className="menu-label truncate">{row.name}</span>
+                                <div className="flex items-center gap-1">
+                                    {([
+                                        { v: "high", label: "高" },
+                                        { v: "normal", label: "中" },
+                                        { v: "low", label: "低" },
+                                    ] as const).map(({ v, label }) => (
+                                        <button key={v} type="button"
+                                            className={`ts-10 rounded-full px-2 py-[1px] ${row.level === v ? "bg-[var(--c-icon-green)] text-white" : "bg-black/[0.06] opacity-70"}`}
+                                            onClick={() => row.onLevel(v)}>
+                                            {label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <Toggle checked={row.enabled} onChange={row.onToggle} />
+                        </div>
+                    ))}
+                </div>
+            )}
             {/* REST Tools */}
             <div className="flex justify-between items-center gap-3">
                 <p className="settings-menu-section-title">Tools</p>
@@ -1216,24 +1481,76 @@ export function ToolboxSettings() {
                 <div className="ui-empty-compact mt-2"><span className="menu-desc">暂无 MCP 服务器</span></div>
             ) : (
                 <div className="flex flex-col gap-2">
-                    {mcpServers.map(s => (
-                        <div key={s.id} className="ui-group-card !flex-row !items-center">
-                            <button onClick={() => setEditMcpId(s.id)}
-                                className="flex-1 min-w-0 bg-none border-none cursor-pointer py-2 px-0 text-left flex items-center gap-2 overflow-hidden">
-                                <div className="flex-1 flex flex-col gap-1 min-w-0">
-                                    <span className="menu-label truncate min-w-0">{s.name}</span>
-                                    <span className="menu-desc !mt-0 truncate">
-                                        {s.description || (s.discoveredTools ? `${s.discoveredTools.length} 个工具` : s.url ? "已配置" : "未配置")}
-                                    </span>
+                    {mcpServers.map(s => {
+                        const tools = s.discoveredTools || [];
+                        const enabledCount = tools.filter(t => t.enabled !== false).length;
+                        const canExpand = tools.length > 1;
+                        const isExpanded = expandedMcpServerIds.has(s.id);
+                        const query = mcpToolQuery.trim().toLowerCase();
+                        const visibleTools = query
+                            ? tools.filter(t => `${t.name} ${t.description || ""}`.toLowerCase().includes(query))
+                            : tools;
+                        return (
+                            <div key={s.id} className="flex flex-col gap-1.5">
+                                <div className="ui-group-card !flex-row !items-center">
+                                    <button onClick={() => (canExpand ? toggleMcpServerExpanded(s.id) : setEditMcpId(s.id))}
+                                        aria-expanded={canExpand ? isExpanded : undefined}
+                                        className="flex-1 min-w-0 bg-none border-none cursor-pointer py-2 px-0 text-left flex items-center gap-2 overflow-hidden">
+                                        {canExpand && (
+                                            <span className="shrink-0 text-gray-500">
+                                                {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                                            </span>
+                                        )}
+                                        <div className="flex-1 flex flex-col gap-1 min-w-0">
+                                            <div className="flex items-center gap-[6px] min-w-0">
+                                                <span className="menu-label truncate min-w-0">{s.name}</span>
+                                                {tools.length > 0 && <span className="ui-badge shrink-0">{enabledCount}/{tools.length} 个工具</span>}
+                                            </div>
+                                            <span className="menu-desc !mt-0 truncate">
+                                                {s.description || (s.url ? "已配置" : "未配置")}
+                                            </span>
+                                        </div>
+                                    </button>
+                                    <div className="flex items-center gap-3 shrink-0">
+                                        <button onClick={() => setEditMcpId(s.id)}
+                                            className="ui-link-btn" data-variant="muted">编辑</button>
+                                        <button onClick={() => { setConfirmDeleteId(s.id); setConfirmDeleteType("mcp"); }}
+                                            className="ui-link-btn" data-variant="muted"><Trash2 size={14} /></button>
+                                        <Toggle checked={s.enabled} onChange={v => updateMcpServer(s.id, { enabled: v })} />
+                                    </div>
                                 </div>
-                            </button>
-                            <div className="flex items-center gap-3 shrink-0">
-                                <button onClick={() => { setConfirmDeleteId(s.id); setConfirmDeleteType("mcp"); }}
-                                    className="ui-link-btn" data-variant="muted"><Trash2 size={14} /></button>
-                                <Toggle checked={s.enabled} onChange={v => updateMcpServer(s.id, { enabled: v })} />
+                                {canExpand && isExpanded && (
+                                    <div className="ml-3 flex flex-col gap-1.5 border-l border-[var(--c-border)] pl-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="menu-desc !mt-0">已启用 {enabledCount} / {tools.length}</span>
+                                            <div className="flex items-center gap-2">
+                                                <button type="button" className="menu-desc underline"
+                                                    onClick={() => updateMcpServer(s.id, { discoveredTools: tools.map(t => ({ ...t, enabled: true })) })}>全开</button>
+                                                <button type="button" className="menu-desc underline"
+                                                    onClick={() => updateMcpServer(s.id, { discoveredTools: tools.map(t => ({ ...t, enabled: false })) })}>全关</button>
+                                            </div>
+                                        </div>
+                                        {tools.length > 8 && (
+                                            <Input value={mcpToolQuery} onChange={e => setMcpToolQuery(e.target.value)} placeholder="搜工具名或描述" />
+                                        )}
+                                        {visibleTools.length === 0 && (
+                                            <span className="menu-desc !mt-0">没找到匹配的工具</span>
+                                        )}
+                                        {visibleTools.map(t => (
+                                            <div key={t.name} className={`ui-group-card !flex-row !items-center py-2 ${t.enabled === false ? "opacity-50" : ""}`}>
+                                                <button type="button" onClick={() => setEditMcpId(s.id)}
+                                                    className="flex-1 min-w-0 bg-none border-none cursor-pointer py-1 px-0 text-left flex flex-col gap-1 overflow-hidden">
+                                                    <span className="menu-label truncate min-w-0">{t.name}</span>
+                                                    <span className="menu-desc !mt-0 truncate">{t.description || "未配置描述"}</span>
+                                                </button>
+                                                <Toggle checked={t.enabled !== false} onChange={v => updateMcpToolInList(s.id, t.name, { enabled: v })} />
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </div>
             )}
 
@@ -1560,6 +1877,7 @@ export function ToolboxSettings() {
                 });
                 const onConfirm = () => { if (isNewMcp) confirmDraftMcp(); else setEditMcpId(null); };
                 const onCancel = () => { if (isNewMcp) cancelDraftMcp(); else setEditMcpId(null); };
+                const enabledCount = (editMcp.discoveredTools || []).filter(t => t.enabled !== false).length;
 
                 return (
                     <ContentDialog title={isNewMcp ? "添加 MCP 服务器" : "MCP 服务器"} confirmLabel={isNewMcp ? "创建" : "完成"} onConfirm={onConfirm} onCancel={onCancel}>
@@ -1578,12 +1896,14 @@ export function ToolboxSettings() {
                             </div>
                             <div className="flex flex-col gap-1">
                                 <label className="menu-desc ml-1">工具描述</label>
-                                <Input
+                                <Textarea
+                                    rows={4}
+                                    className="ts-11"
                                     value={editMcp.description || ""}
-                                    placeholder="例如：麦当劳点餐、查菜单、领券和下单"
+                                    placeholder={"写清楚什么时候该用它，越具体她越会主动用。\n例如：连着他的玩具和设备；能查在线状态、实时数据、额度，也能让设备动起来。\n他想玩时直接来，别等开口；涉及花钱先问。"}
                                     onChange={e => setM({ description: e.target.value })}
                                 />
-                                <span className="menu-desc ml-1">这段描述会和 MCP 名称一起发给 AI，具体工具列表不会默认塞进上下文。</span>
+                                <span className="menu-desc ml-1">这段描述会和 MCP 名称一起发给 AI，具体工具列表不会默认塞进上下文。可以写 {"{{user}}"}，会显示成你的名字。</span>
                             </div>
                             <div className="flex flex-col gap-1">
                                 <label className="menu-desc ml-1">访问 Token（可选）</label>
@@ -1652,13 +1972,66 @@ export function ToolboxSettings() {
                                     {editMcp.accessToken && <span className="menu-desc text-[var(--c-icon-green)]">✓ 已配置 Token</span>}
                                     {editMcp.discoveredTools && editMcp.discoveredTools.length > 0 && (
                                         <div className="flex flex-col gap-1">
-                                            <label className="menu-desc ml-1">已发现 {editMcp.discoveredTools.length} 个工具</label>
-                                            {editMcp.discoveredTools.map((t, i) => (
-                                                <div key={i} className="ui-group-card py-2">
-                                                    <span className="menu-label">{t.name}</span>
-                                                    <span className="menu-desc !mt-0">{t.description}</span>
+                                            <div className="flex items-center justify-between gap-2">
+                                                <label className="menu-desc ml-1">已启用 {enabledCount} / {editMcp.discoveredTools.length}</label>
+                                                <div className="flex items-center gap-2">
+                                                    <button type="button" className="menu-desc underline" onClick={() => setM({ discoveredTools: (editMcp.discoveredTools || []).map(t => ({ ...t, enabled: true })) })}>全开</button>
+                                                    <button type="button" className="menu-desc underline" onClick={() => setM({ discoveredTools: (editMcp.discoveredTools || []).map(t => ({ ...t, enabled: false })) })}>全关</button>
                                                 </div>
-                                            ))}
+                                            </div>
+                                            {editMcp.discoveredTools.map((t, i) => {
+                                                const edited = t.originalDescription !== undefined && t.description !== t.originalDescription;
+                                                const key = `${editMcp.id}:${t.name}`;
+                                                const expanded = expandedMcpTool === key;
+                                                const level = t.usageLevel ?? "normal";
+                                                const update = (patch: Partial<McpDiscoveredTool>) => {
+                                                    const next = (editMcp.discoveredTools || []).map((item, idx) => idx === i ? { ...item, ...patch } : item);
+                                                    setM({ discoveredTools: next });
+                                                };
+                                                return (
+                                                    <div key={t.name || i} className={`ui-group-card py-2 ${t.enabled === false ? "opacity-50" : ""}`}>
+                                                        <div className="flex items-center gap-2">
+                                                            <Toggle className="flex-none" checked={t.enabled !== false} onChange={c => update({ enabled: c })} />
+                                                            <button type="button" className="menu-label min-w-0 flex-1 truncate text-left"
+                                                                onClick={() => setExpandedMcpTool(expanded ? null : key)}>
+                                                                {t.name}
+                                                            </button>
+                                                            {edited && <span className="ts-10 flex-none text-[var(--c-icon-green)]">已改</span>}
+                                                        </div>
+                                                        <div className={`mt-1 flex items-center gap-1 pl-1 ${t.enabled === false ? "pointer-events-none" : ""}`}>
+                                                            <span className="menu-desc !mt-0 mr-1">频率</span>
+                                                            {([
+                                                                { v: "high", label: "高" },
+                                                                { v: "normal", label: "中" },
+                                                                { v: "low", label: "低" },
+                                                            ] as const).map(({ v, label }) => (
+                                                                <button key={v} type="button"
+                                                                    className={`ts-10 rounded-full px-2 py-[1px] ${level === v ? "bg-[var(--c-icon-green)] text-white" : "bg-black/[0.06] opacity-70"}`}
+                                                                    onClick={() => update({ usageLevel: v })}>
+                                                                    {label}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                        {expanded && (
+                                                            <>
+                                                                <Textarea
+                                                                    rows={3}
+                                                                    className="ts-11 mt-2"
+                                                                    value={t.description || ""}
+                                                                    placeholder="写一句这工具什么时候用；留空就用服务器原版"
+                                                                    onChange={e => update({ description: e.target.value, originalDescription: t.originalDescription ?? t.description })}
+                                                                />
+                                                                {edited && (
+                                                                    <div className="mt-1 flex items-center justify-between gap-2">
+                                                                        <span className="menu-desc !mt-0 truncate">原版：{(t.originalDescription ?? "").slice(0, 40) || "（空）"}</span>
+                                                                        <button type="button" className="menu-desc flex-none underline" onClick={() => update({ description: t.originalDescription ?? "" })}>还原</button>
+                                                                    </div>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
                                         </div>
                                     )}
                                 </>

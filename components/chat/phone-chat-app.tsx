@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useEffect, useRef, useMemo } from "react";
+import { memo, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { ChatMessageList } from "./chat-message-list";
 import { ChatContactsList } from "./chat-contacts-list";
 import { MomentsFeed } from "./moments-feed";
@@ -8,7 +8,7 @@ import { ChatRoom } from "./chat-room";
 import { MascotChatRoom } from "./mascot-chat-room";
 import { UserProfilePanel } from "./user-profile-panel";
 import { MessageCircle, Users, Aperture, UserRound } from "lucide-react";
-import { ChatSession, type ChatMessage, loadChatSessions, pushChatMessage, hydrateChatStorage, markChatSessionRead, setActiveChatSessionId, loadChatAppSettings, CHAT_APP_SETTINGS_UPDATED_EVENT } from "@/lib/chat-storage";
+import { ChatSession, type ChatMessage, loadChatSessions, pushChatMessage, hydrateChatStorage, markChatSessionRead, setActiveChatSessionId, loadChatAppSettings, resolveChatBackgroundImage, CHAT_APP_SETTINGS_UPDATED_EVENT } from "@/lib/chat-storage";
 import type { MomentPost } from "@/lib/moments-types";
 import { useMascotScene } from "@/components/mascot/use-mascot-scene";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
@@ -28,6 +28,7 @@ import { resolveReversePermissions } from "@/lib/reverse-phone-storage";
 import { getCharacterWorldGroup } from "@/lib/character-world-storage";
 import { WalletPanel } from "./wallet-panel";
 import { preloadChatBackgrounds } from "@/lib/chat-splash";
+import { getCachedChatImage, preloadChatImage } from "@/lib/chat-asset-storage";
 
 type TabKey = "messages" | "contacts" | "feeds" | "me";
 
@@ -315,6 +316,22 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
         });
     }, [activeMascot, sceneVisible]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // 进房间前把背景图备好：缓存没命中就先读，读到再切页面，不经过中间态。
+    // 最多等 400ms，读得慢也不会让点击发木；正常情况开机就预热过，这里是同步命中。
+    const openSessionSmooth = useCallback(async (session: ChatSession | null) => {
+        if (session) {
+            const key = resolveChatBackgroundImage(session);
+            if (key && !key.startsWith("data:") && !key.startsWith("http") && !getCachedChatImage(key)) {
+                await Promise.race([
+                    preloadChatImage(key),
+                    new Promise<void>(resolve => { window.setTimeout(resolve, 400); }),
+                ]);
+            }
+        }
+        setActiveMascot(false);
+        setActiveSession(session);
+    }, []);
+
     const handleSelectContact = (sess: ChatSession | null) => {
         if (sharePayload && sess) {
             if (sharePayload.type === "music") {
@@ -361,9 +378,8 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: sess.id } }));
             onShareDone?.();
         }
-        setActiveMascot(false);
-        setActiveSession(sess);
         setActiveTab("messages");
+        void openSessionSmooth(sess);
     };
 
     const handleSelectMascot = () => {
@@ -428,7 +444,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             )}
             {/* The Main Content Area */}
             <div className="chat-main-content relative flex-1 flex flex-col overflow-hidden" {...(activeSession || activeMascot ? { "data-covered-by-room": "" } : {})}>
-                {activeTab === "messages" && <ChatMessageList defaultAppearance={Boolean(inspectionControl)} inspection={inspectionList} onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { setActiveMascot(false); setActiveSession(session); }} onSelectMascot={handleSelectMascot} />}
+                {activeTab === "messages" && <ChatMessageList defaultAppearance={Boolean(inspectionControl)} inspection={inspectionList} onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { void openSessionSmooth(session); }} onSelectMascot={handleSelectMascot} />}
                 {activeTab === "contacts" && (
                     <ChatContactsList
                         onCloseApp={onClose}

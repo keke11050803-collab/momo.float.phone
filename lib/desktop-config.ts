@@ -31,7 +31,13 @@ export type IconId =
   | "worldbuilder"
   | "realitybridge"
   | "qa"
-  | "mixology";
+  | "mixology"
+  | "wallet"
+  | "photowall"
+  | "memo_archive"
+  | "anonymous_qa"
+  | "archive_room"
+  | "life";
 
 // 桌面文件夹：以 folder: 前缀的 id 伪装成图标占一个格子参与拖拽/换页，
 // 内容（名字 + 成员图标）另存 DesktopFolderMap。文件夹不允许进 dock。
@@ -140,4 +146,13 @@ export const ICONS: Record<IconId, IconMeta> = {
   },
   qa: { id: "qa", label: "工坊", tone: "var(--c-icon-qa, #4a505c99)", placeholder: false },
   mixology: { id: "mixology", label: "独家特调", tone: "var(--c-icon-violet)", placeholder: false },
+  wallet: { id: "wallet", label: "钱包", tone: "var(--c-icon-amber)", placeholder: false },
+  photowall: { id: "photowall", label: "照片墙", tone: "var(--c-icon-rose)", placeholder: false },
+  memo_archive: { id: "memo_archive", label: "手记归档", tone: "var(--c-icon-violet)", placeholder: false },
+  anonymous_qa: { id: "anonymous_qa", label: "匿名提问箱", tone: "var(--c-icon-teal)", placeholder: false },
+  archive_room: { id: "archive_room", label: "档案室", tone: "var(--c-icon-slate)", placeholder: false },
+  life: { id: "life", label: "生活现场", tone: "var(--c-icon-green)", placeholder: false },
 };
+
+/** 后加的内置 App：老用户布局已存库，需要一次性补到桌面（见 appendMissingBuiltinIcons）。 */
+export const NEW_BUILTIN_ICON_IDS: IconId[] = ["wallet", "photowall", "memo_archive", "anonymous_qa", "archive_room", "life"];

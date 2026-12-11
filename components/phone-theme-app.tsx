@@ -1,7 +1,6 @@
 "use client";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { CHAT_BG_PRESETS, loadChatBackgroundColor, saveChatBackgroundColor } from "@/lib/chat-splash";
 import {
   AlertCircle,
   AppWindow,
@@ -79,7 +78,6 @@ type ThemeSection =
   | "widgets"
   | "case"
   | "text"
-  | "chatbg"
   | "css";
 
 type ThemeMenuItemSection = Exclude<ThemeSection, "menu"> | "presets" | "transfer" | "reset";
@@ -168,7 +166,6 @@ const MENU_ITEMS: Array<{
   { section: "widgets", icon: IconWidgets, label: "桌面组件", desc: "小组件", color: BINDING_ACCENTS.voice, glow: `color-mix(in srgb, ${BINDING_ACCENTS.voice} 35%, transparent)`, glass: "widgets" },
   { section: "case", icon: IconCase, label: "状态栏", color: BINDING_ACCENTS.memory, glass: "status-bar" },
   { section: "text", icon: IconText, label: "文字", color: BINDING_ACCENTS.identity, glow: `color-mix(in srgb, ${BINDING_ACCENTS.identity} 35%, transparent)`, glass: "text" },
-  { section: "chatbg", icon: IconPalette, label: "聊天底色", desc: "进聊天时的背景色", color: BINDING_ACCENTS.preset, glow: `color-mix(in srgb, ${BINDING_ACCENTS.preset} 35%, transparent)`, glass: "palette" },
   { section: "css", icon: IconCode, label: "CSS 变量", desc: "自定义全局样式变量", color: BINDING_ACCENTS.embedding, glow: `color-mix(in srgb, ${BINDING_ACCENTS.embedding} 35%, transparent)`, glass: "css" },
   { section: "presets", icon: IconPresets, label: "主题预设", desc: "保存、切换与管理", color: BINDING_ACCENTS.preset, glow: `color-mix(in srgb, ${BINDING_ACCENTS.preset} 35%, transparent)`, glass: "theme-transfer" },
   { section: "transfer", icon: IconTransfer, label: "主题导入 / 导出", desc: "备份与迁移", color: BINDING_ACCENTS.api, glow: `color-mix(in srgb, ${BINDING_ACCENTS.api} 35%, transparent)`, glass: "theme-transfer" },
@@ -186,54 +183,13 @@ const SECTION_TITLES: Record<Exclude<ThemeSection, "menu">, string> = {
   widgets: "\u684C\u9762\u7EC4\u4EF6",
   case: "\u624B\u673A\u58F3",
   text: "\u6587\u5B57",
-  chatbg: "\u804A\u5929\u5E95\u8272",
   css: "CSS \u53D8\u91CF",
 };
 
-const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "chatbg", "css"]);
+const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css"]);
 
 function isThemeSection(value: string): value is ThemeSection {
   return THEME_SECTIONS.has(value);
-}
-
-/** 聊天底色：只影响聊天页背景，不改全局主题色。 */
-function ChatBgColorPage({ onNotice }: { onNotice: (text: string) => void }) {
-  const [current, setCurrent] = useState<string>(() => loadChatBackgroundColor());
-  return (
-    <div className="page-menu">
-      <p className="ts-12 leading-relaxed text-[var(--c-text)]">
-        进聊天时先铺这个颜色，壁纸读出来后盖上去。选深色就不会白闪一下。
-      </p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginTop: 14 }}>
-        {CHAT_BG_PRESETS.map(preset => {
-          const active = preset.color === current;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => {
-                saveChatBackgroundColor(preset.color);
-                setCurrent(preset.color);
-                onNotice(`聊天底色已换成${preset.label}`);
-              }}
-              style={{
-                padding: 0,
-                overflow: "hidden",
-                borderRadius: 16,
-                background: "transparent",
-                border: active ? "2px solid var(--c-icon-active)" : "1px solid rgba(127,127,127,0.25)",
-              }}
-            >
-              <span style={{ display: "block", height: 62, background: preset.color }} />
-              <span style={{ display: "block", padding: "8px 4px", fontSize: 12, color: "var(--c-text-title)" }}>
-                {preset.label}{active ? " \u2713" : ""}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 export function PhoneThemeApp({
@@ -469,15 +425,12 @@ export function PhoneThemeApp({
                     </div>
                   );
                 })()}
-                {MENU_ITEMS.filter(item => ["text", "chatbg"].includes(item.section)).map((item) => (
+                {MENU_ITEMS.filter(item => item.section === "text").map((item) => (
                   <button
                     key={item.section}
                     className="menu-item"
                     type="button"
-                    onClick={() => {
-                      if (item.section === "chatbg") setSection("chatbg");
-                      else setShowTextAdjust(true);
-                    }}
+                    onClick={() => setShowTextAdjust(true)}
                   >
                     <span className="card-icon card-icon-glass">
                       <GlassIcon name={item.glass} />
@@ -586,8 +539,6 @@ export function PhoneThemeApp({
           />
         ) : section === "palette" ? (
           <PalettePresetPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
-        ) : section === "chatbg" ? (
-          <ChatBgColorPage onNotice={onNotice} />
         ) : section === "css" ? (
           <GlobalCSSPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
         ) : section === "icons" ? (

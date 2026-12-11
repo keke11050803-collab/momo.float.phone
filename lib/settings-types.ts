@@ -439,10 +439,18 @@ export type CompositeToolConfig = {
     updatedAt: number;
 };
 
+export type McpToolUsageLevel = "high" | "normal" | "low";
+
 export type McpDiscoveredTool = {
     name: string;
     description: string;
     inputSchema: object;
+    /** 首次发现时的原始描述；用户改过 description 后可用它还原 */
+    originalDescription?: string;
+    /** 是否提供给角色，默认 true */
+    enabled?: boolean;
+    /** 使用频率档位：high 常用主动用 / normal 默认 / low 备用，默认 normal */
+    usageLevel?: McpToolUsageLevel;
 };
 
 export type McpServerConfig = {

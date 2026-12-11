@@ -93,7 +93,7 @@ export function useDiaryPaperFont(dataUrl: string | null, scale: number, family 
     if (typeof document === "undefined") return;
     const root = document.documentElement;
     if (readyFamily) {
-      root.style.setProperty("--diary-entry-font-family", `"${readyFamily}", "NoteWall Ximai", var(--app-font-family)`);
+      root.style.setProperty("--diary-entry-font-family", `"${readyFamily}", var(--app-font-family)`);
     } else {
       root.style.removeProperty("--diary-entry-font-family");
     }
@@ -103,7 +103,7 @@ export function useDiaryPaperFont(dataUrl: string | null, scale: number, family 
   return useMemo(
     () =>
       ({
-        ...(readyFamily ? { "--diary-entry-font-family": `"${readyFamily}", "NoteWall Ximai", var(--app-font-family)` } : {}),
+        ...(readyFamily ? { "--diary-entry-font-family": `"${readyFamily}", var(--app-font-family)` } : {}),
         "--diary-entry-font-scale": String(scale),
       }) as CSSProperties,
     [readyFamily, scale],

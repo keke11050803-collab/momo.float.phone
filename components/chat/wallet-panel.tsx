@@ -20,6 +20,7 @@ import type { WalletCard, WalletCardStyle, WalletState } from "@/lib/wallet-type
 
 type WalletPanelProps = {
   onBack: () => void;
+  onNavigateTab?: (tab: string) => void;
 };
 
 const WALLET_STYLE_OPTIONS: Array<{ id: WalletCardStyle; label: string }> = [
@@ -112,7 +113,8 @@ function WalletBankCard({
   );
 }
 
-export function WalletPanel({ onBack }: WalletPanelProps) {
+export function WalletPanel({ onBack, onNavigateTab }: WalletPanelProps) {
+  void onNavigateTab;
   const [wallet, setWallet] = useState<WalletState>(() => loadWalletState());
   const [activeCardId, setActiveCardId] = useState(() => wallet.defaultCardId || wallet.cards[0]?.id || "");
   const [balanceTransferMode, setBalanceTransferMode] = useState<"deposit" | "withdraw" | null>(null);

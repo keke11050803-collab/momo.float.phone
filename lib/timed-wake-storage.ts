@@ -14,6 +14,10 @@ export type TimedWakeSchedule = {
     intent: string;
     /** 创建来源：tool=角色自己约的（"你当时想着"视角）/ user=用户预约（"TA拜托你"视角）。缺省按 tool。 */
     source?: "tool" | "user";
+    /** 触发时角色在睡觉：到点后按间隔重试，而不是直接丢弃。 */
+    retryIfSleeping?: boolean;
+    /** 触发时角色正忙（通话/前台生成中）：到点后按间隔重试。 */
+    retryIfBusy?: boolean;
 };
 
 export function makeTimedWakeId(sessionId: string): string {
@@ -62,4 +66,11 @@ function isTimedWakeSchedule(value: unknown): value is TimedWakeSchedule {
         && typeof item.createdAt === "number"
         && typeof item.delayMinutes === "number"
         && typeof item.intent === "string";
+}
+
+/** 追加一条后台主动联系，不覆盖用户或角色已经预约的其他定时唤醒。 */
+export function appendTimedWakeSchedule(schedule: TimedWakeSchedule): void {
+    const all = loadTimedWakeSchedules();
+    if (all.some(item => item.id === schedule.id)) return;
+    saveTimedWakeSchedules([...all, schedule]);
 }

@@ -1,4 +1,4 @@
-import { DOCK_DEFAULT, ICONS, PAGE_1_DEFAULT, PAGE_2_DEFAULT, PAGE_3_DEFAULT, toMixSessionIconId, type DesktopIconId, type IconId, type IconPosition } from "@/lib/desktop-config";
+import { DOCK_DEFAULT, ICONS, NEW_BUILTIN_ICON_IDS, PAGE_1_DEFAULT, PAGE_2_DEFAULT, PAGE_3_DEFAULT, toMixSessionIconId, type DesktopIconId, type IconId, type IconPosition } from "@/lib/desktop-config";
 import { loadMixSessionIds } from "@/lib/mixology/storage";
 import { loadInstalledCustomApps } from "@/lib/custom-app-storage";
 import { GRID_COLS, GRID_ROWS, WIDGET_SIZE_CELLS, type WidgetInstance } from "@/lib/widget-types";
@@ -236,6 +236,51 @@ export function appendMissingCustomAppIcons(
   return next;
 }
 
+
+/**
+ * 把后加的内置 App 图标补到桌面空位。老用户布局早就存库了，
+ * 只改 PAGE_x_DEFAULT 他们永远看不到新 App，必须补一次。
+ * 已在桌面或 dock 里的会跳过，所以重复调用是安全的。
+ */
+export function appendMissingBuiltinIcons(
+  layout: DesktopIconLayout,
+  widgets: WidgetInstance[] = [],
+  dock: DesktopIconId[] = []
+): DesktopIconLayout {
+  const present = new Set<string>(dock);
+  for (const icon of getDesktopIconLayoutItems(layout)) {
+    present.add(icon.id);
+  }
+  const missing = NEW_BUILTIN_ICON_IDS.filter((id) => !present.has(id)) as DesktopIconId[];
+  if (missing.length === 0) {
+    return layout;
+  }
+
+  const next = { ...layout } as DesktopIconLayout;
+  let index = 0;
+  for (let page = 1; index < missing.length && page <= 50; page++) {
+    const pageKey = getDesktopPageKey(page);
+    const icons = next[pageKey] ?? [];
+    const occupied = buildWidgetOccupancy(widgets, page);
+    for (const icon of icons) {
+      if (icon.row >= 1 && icon.row <= GRID_ROWS && icon.col >= 1 && icon.col <= GRID_COLS) {
+        occupied[icon.row - 1][icon.col - 1] = true;
+      }
+    }
+    const placed: IconPosition[] = [];
+    for (let row = 0; row < GRID_ROWS && index < missing.length; row++) {
+      for (let col = 0; col < GRID_COLS && index < missing.length; col++) {
+        if (occupied[row][col]) continue;
+        placed.push({ id: missing[index], row: row + 1, col: col + 1 });
+        index++;
+      }
+    }
+    if (placed.length > 0) {
+      next[pageKey] = [...icons, ...placed];
+    }
+  }
+  return next;
+}
 // ── Desktop folders ───────────────────────────────────
 // 文件夹内容表：folder:xxx → { name, icons }。tile 本身作为普通图标
 // 存在分页布局里；这张表只管"里面装了什么、叫什么"。
