@@ -24,15 +24,18 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updateLayoutParams
 
 /**
  * Float 小手机安卓壳：全屏 WebView 直接加载线上站点。
@@ -109,7 +112,28 @@ class MainActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         webView = WebView(this)
-        setContentView(webView)
+
+        /*
+         * 键盘：沉浸全屏（decorFits=false）下系统不会因为键盘把窗口变矮，网页只能自己在页面里
+         * 把内容往上挪（见 styles/phone-shell.css 的 --mobile-keyboard-lift），挪的那一帧就是
+         * 聊天输入栏闪一下。这里改成浏览器那套：键盘弹起时把 WebView 自身底部让出键盘的高度，
+         * 网页跟着变矮，页面里不用再挪任何东西。
+         * API < 30 不给 ime() 高度（返回 0），此时一切照旧，自动退回老行为。
+         */
+        val root = FrameLayout(this)
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom.coerceAtLeast(0)
+            webView.updateLayoutParams<FrameLayout.LayoutParams> { bottomMargin = imeBottom }
+            insets
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
