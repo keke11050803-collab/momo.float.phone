@@ -29,9 +29,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # AGP 8.9.1（Health Connect 1.1.0 要求）必须配 Gradle 8.11.1 及以上，
+      # 两个版本是配套的，改一个不改另一个必然失败。
       - uses: gradle/actions/setup-gradle@v3
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.11.1"
+
+      # compileSdk 36 同样是 Health Connect 1.1.0 的硬要求；
+      # 跑手镜像不一定预装，缺了会报「failed to find target android-36」，
+      # 这里补一步装上（已装则秒过，装不上也让后面的构建自己报错，不掩盖真问题）。
+      - name: Ensure Android SDK 36
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" > /dev/null || true
 
       - name: Decode keystore (optional)
         if: ${{ env.SHELL_KEYSTORE_BASE64 != '' }}
