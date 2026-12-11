@@ -1149,6 +1149,19 @@
     will-change: transform;
   }
 
+  /* 聊天页开着时不要整体上移壳子：壳子一上去，屁股底下就露出 .app-root 的浅灰底色，
+     看着就是键盘弹出瞬间那一块白。改成原地不动，只让底部输入栏自己顶上去（下面那段规则），
+     输入栏底下露出的是聊天页自己的壁纸，本来就是这个样子。
+     :has() 不认的旧 WebView 会整段失效，等于退回老行为，不会更糟。 */
+  .phone-shell-wrap:has(.chat-app[data-room-active]) {
+    transform: none;
+  }
+
+  .chat-app[data-room-active] .chat-input-bar {
+    transform: translateY(calc(-1 * var(--mobile-keyboard-lift, 0px)));
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
   .phone-shell-wrap .phone-case {
     padding: 0;
     border: 0;
