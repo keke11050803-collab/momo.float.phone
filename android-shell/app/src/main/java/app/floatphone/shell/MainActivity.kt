@@ -1557,6 +1557,24 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         )
     }
 
+    /**
+     * 通知权限（Android 13+）没给时，拉一次系统授权框并返回 false。
+     *
+     * 以前这里什么都不做：没授权时 manager.notify 会被系统静默丢弃，网页只看到
+     * 一个 false，排查时完全靠猜。现在至少会把授权框弹出来，并在没授权时明确
+     * 返回 false，网页侧可以据此提示用户。
+     */
+    private fun ensureNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED
+        ) return true
+        runOnUiThread {
+            runCatching { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+        return false
+    }
+
     private fun ensurePushService() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
@@ -2744,7 +2762,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         fun openSystemSettings(which: String): Boolean = deviceAction.openSystemSettings(which)
 
         /**
-         * 让网页直接发一条真正的系统通知（网页侧封装在 lib/shell-notify.ts）。
+         * 让网页直接发一条真正的系统通知（网页侧封装在 lib/browser-notification.ts）。
          *
          * 为什么必须由壳来做：Android WebView 里 Notification API 与 PushManager 都
          * 不存在，网页再怎么请求权限也弹不出通知，过去壳内只有覆盖在手机界面上的
@@ -2753,14 +2771,24 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
          *
          * @param avatarUrl 角色头像：data:image/... 内联，或 http(s) 直链；空则用应用图标。
          * @return 是否已发出（JS 端据此决定要不要退回浏览器通知路径）。
+         *
+         * 两个签名并存：1.0.30 之前网页只传 title / body，
+         * 而桥是按「参数个数」反射找方法的（见 SecureJavascriptBridge.invoke），
+         * 少传一个参数就一个候选都没有，直接报「找不到方法」。1.0.30 把签名改成
+         * 四个参数、网页仍在传两个，于是网页侧的通知全部静默失败。两个签名都留着，
+         * 新老网页都能通。
          */
         @JavascriptInterface
-        fun notify(title: String, body: String, avatarUrl: String, sessionId: String?): Boolean {
+        fun notify(title: String, body: String): Boolean = notify(title, body, "", null)
+
+        @JavascriptInterface
+        fun notify(title: String, body: String, avatarUrl: String?, sessionId: String?): Boolean {
             if (!isTrustedShellPage()) return false
+            if (!ensureNotificationPermission()) return false
             return runCatching {
             ensureMessageChannel()
             val manager = getSystemService(NotificationManager::class.java)
-            val icon = loadAvatarBitmap(avatarUrl)
+            val icon = loadAvatarBitmap(avatarUrl.orEmpty())
             val builder = NotificationCompat.Builder(this@MainActivity, CH_MESSAGES)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(title.ifBlank { "小手机" })
