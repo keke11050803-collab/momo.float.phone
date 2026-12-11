@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -36,6 +38,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updateLayoutParams
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
 
 /**
  * Float 小手机安卓壳：全屏 WebView 直接加载线上站点。
@@ -48,10 +53,20 @@ class MainActivity : AppCompatActivity() {
         const val VERSION = "1.0.0"
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
+        /** blob 导出每块原始字节数：太大会撑爆桥接字符串，太小会拖慢 */
+        private const val BLOB_CHUNK_BYTES = 384 * 1024
     }
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    // blob:/data: 导出的落地状态。网页只能拿到 blob 地址，壳子要自己把内容取回来
+    // 才能变成「下载」目录里的真文件，所以这里按块接收、先写到缓存文件，收完再搬进公共目录。
+    private var blobOut: FileOutputStream? = null
+    private var blobFile: File? = null
+    private var blobName: String = ""
+    private var blobMime: String = "application/octet-stream"
+    private var blobReceivedChunks: Int = 0
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -163,6 +178,13 @@ class MainActivity : AppCompatActivity() {
                     startActivity(Intent(Intent.ACTION_VIEW, url)); true
                 }.getOrDefault(true)
             }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                // 网页用 <a download> 导出时才会把文件名交给 a[download]，DownloadListener 拿不到，
+                // 所以页面一加载好就先埋两个钩子：记住文件名、暂缓收回 blob 地址。
+                installDownloadHooks(view)
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -193,14 +215,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 备份导出等下载：交给系统下载管理器，落到公共下载目录
+        // 备份导出等下载：普通链接交给系统下载管理器，落到公共下载目录；
+        // blob:/data: 没有真实地址，得由壳子分块取回内容再自己写文件。
         webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                Toast.makeText(this, "正在导出…", Toast.LENGTH_SHORT).show()
+                startBlobDownload(url, mimeType)
+                return@DownloadListener
+            }
             runCatching {
-                if (url.startsWith("blob:") || url.startsWith("data:")) {
-                    // blob/data 由页面内 JS 触发的 a[download] 处理；提示用户等待
-                    Toast.makeText(this, "正在导出…", Toast.LENGTH_SHORT).show()
-                    return@DownloadListener
-                }
                 val request = DownloadManager.Request(Uri.parse(url)).apply {
                     addRequestHeader("User-Agent", userAgent)
                     addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
@@ -224,6 +247,169 @@ class MainActivity : AppCompatActivity() {
         // 冷启动带深链（如来电接听）直接加载目标；否则加载首页
         webView.loadUrl(consumeOpenUrl(intent) ?: SITE_URL)
         ensurePushService()
+    }
+
+    /** 页面级钩子：记下 a[download] 的文件名；blob 地址被收回前先保住 2 分钟。 */
+    private fun installDownloadHooks(view: WebView) {
+        val script = """
+(function(){
+  if (window.__floatDownloadHooks) return;
+  window.__floatDownloadHooks = 1;
+  try {
+    window.__floatKeepBlobs = window.__floatKeepBlobs || {};
+    var click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function(){
+      try {
+        if (this.hasAttribute("download")) {
+          window.__floatDownloadName = this.getAttribute("download") || "";
+          var href = this.getAttribute("href") || "";
+          if (href.indexOf("blob:") === 0) { window.__floatKeepBlobs[href] = 1; }
+        }
+      } catch (e) {}
+      return click.apply(this, arguments);
+    };
+    var revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = function(u){
+      try {
+        if (typeof u === "string" && window.__floatKeepBlobs && window.__floatKeepBlobs[u]) {
+          delete window.__floatKeepBlobs[u];
+          setTimeout(function(){ try { revoke.call(URL, u); } catch (e) {} }, 120000);
+          return;
+        }
+      } catch (e) {}
+      return revoke.call(URL, u);
+    };
+  } catch (e) {}
+})();
+""".trimIndent()
+        runCatching { view.evaluateJavascript(script, null) }
+    }
+
+    /** 开始一次 blob/data 导出：让页把内容按块推上来，壳子逐步落盘。 */
+    private fun startBlobDownload(url: String, mimeType: String?) {
+        val script = """
+(function(){
+  try {
+    var CHUNK = $BLOB_CHUNK_BYTES;
+    var url = ${jsLiteral(url)};
+    var mime = ${jsLiteral(mimeType ?: "")};
+    var kept = window.__floatKeepBlobs || (window.__floatKeepBlobs = {});
+    kept[url] = 1;
+    function toB64(bytes){
+      var out = "";
+      for (var i = 0; i < bytes.length; i += 0x8000) {
+        out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(out);
+    }
+    function extFor(type){
+      var map = { "application/zip": "zip", "application/x-zip-compressed": "zip",
+        "application/json": "json", "text/plain": "txt", "text/csv": "csv",
+        "text/markdown": "md", "application/pdf": "pdf" };
+      return map[type] || "bin";
+    }
+    fetch(url).then(function(r){ return r.blob(); }).then(function(b){
+      var total = Math.max(1, Math.ceil(b.size / CHUNK));
+      var name = String(window.__floatDownloadName || "").trim();
+      window.__floatDownloadName = "";
+      var type = b.type || mime || "";
+      if (!name) {
+        var d = new Date();
+        var p = function(n){ return (n < 10 ? "0" : "") + n; };
+        name = "小手机导出-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+          + "-" + p(d.getHours()) + p(d.getMinutes()) + "." + extFor(type);
+      }
+      if (AndroidShell.beginBlob(name, type, b.size, total) !== "ok") return;
+      var i = 0;
+      function step(){
+        if (i >= total) { AndroidShell.endBlob(); return; }
+        var start = i * CHUNK;
+        b.slice(start, Math.min(start + CHUNK, b.size)).arrayBuffer().then(function(buf){
+          AndroidShell.pushBlobChunk(i, toB64(new Uint8Array(buf)));
+          i++;
+          setTimeout(step, 0);
+        }).catch(function(e){ AndroidShell.failBlob(String(e)); });
+      }
+      step();
+    }).catch(function(e){ AndroidShell.failBlob(String(e && e.message ? e.message : e)); });
+  } catch (e) { AndroidShell.failBlob(String(e)); }
+})();
+""".trimIndent()
+        runOnUiThread { runCatching { webView.evaluateJavascript(script, null) } }
+    }
+
+    /** 拼成 JS 字符串字面量，避免地址里的引号/换行把脚本弄坏。 */
+    private fun jsLiteral(value: String): String {
+        val sb = StringBuilder("\"")
+        for (ch in value) {
+            when {
+                ch == '\\' -> sb.append("\\\\")
+                ch == '"' -> sb.append("\\\"")
+                ch == '\n' -> sb.append("\\n")
+                ch == '\r' -> sb.append("\\r")
+                ch == '\u2028' -> sb.append("\\u2028")
+                ch == '\u2029' -> sb.append("\\u2029")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.append("\"").toString()
+    }
+
+    private fun postToast(message: String) {
+        runOnUiThread { runCatching { Toast.makeText(this, message, Toast.LENGTH_LONG).show() } }
+    }
+
+    private fun resetBlobState() {
+        runCatching { blobOut?.close() }
+        blobOut = null
+        blobFile?.delete()
+        blobFile = null
+        blobReceivedChunks = 0
+    }
+
+    private fun safeFileName(raw: String, mime: String): String {
+        var name = raw.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "").trim().trim('.')
+        if (name.isEmpty()) name = "小手机导出"
+        if (name.length > 96) name = name.take(96)
+        if (!name.contains('.')) name += extensionForMime(mime)
+        return name
+    }
+
+    private fun extensionForMime(mime: String): String {
+        return when (mime.substringBefore(';').trim().lowercase(Locale.ROOT)) {
+            "application/zip", "application/x-zip-compressed" -> ".zip"
+            "application/json" -> ".json"
+            "text/plain" -> ".txt"
+            "text/csv" -> ".csv"
+            "text/markdown" -> ".md"
+            "application/pdf" -> ".pdf"
+            else -> ".bin"
+        }
+    }
+
+    /** 把缓存里的临时文件搬进系统「下载」目录（API 29+ 走 MediaStore，不用申请存储权限）。 */
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private fun moveToDownloads(src: File, name: String, mime: String) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val uri = contentResolver.insert(collection, values)
+            ?: throw IllegalStateException("系统没给下载目录")
+        try {
+            val output = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("打不开下载目录")
+            output.use { out -> src.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+        } catch (t: Throwable) {
+            runCatching { contentResolver.delete(uri, null, null) }
+            throw t
+        }
     }
 
     /** 隐藏状态栏与底部导航条，保留边缘滑动临时唤出。 */
@@ -332,6 +518,78 @@ class MainActivity : AppCompatActivity() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
+        }
+
+        /**
+         * blob 导出：页把整段内容切成小块推上来，壳子接一块写一块。
+         * 返回值约定："ok" 继续推，其他值页侧直接停手。
+         */
+        @JavascriptInterface
+        fun beginBlob(name: String, mime: String, size: Long, totalChunks: Int): String {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                postToast("这台手机系统太老（安卓 9 以下），暂时存不了文件")
+                return "unsupported"
+            }
+            resetBlobState()
+            return runCatching {
+                val dir = File(cacheDir, "blob-export").apply { mkdirs() }
+                val file = File(dir, "pending-" + System.currentTimeMillis() + ".bin")
+                blobFile = file
+                blobOut = FileOutputStream(file)
+                blobName = safeFileName(name, mime)
+                blobMime = mime.trim().ifEmpty { "application/octet-stream" }
+                blobReceivedChunks = 0
+                "ok"
+            }.getOrElse {
+                resetBlobState()
+                postToast("导出失败：缓存目录不可写")
+                "error"
+            }
+        }
+
+        @JavascriptInterface
+        fun pushBlobChunk(index: Int, base64: String) {
+            val out = blobOut ?: return
+            runCatching {
+                out.write(android.util.Base64.decode(base64, android.util.Base64.NO_WRAP))
+                blobReceivedChunks += 1
+            }.onFailure {
+                resetBlobState()
+                postToast("导出失败：" + (it.message ?: "写入出错"))
+            }
+        }
+
+        @JavascriptInterface
+        fun endBlob() {
+            val out = blobOut
+            val file = blobFile
+            val name = blobName
+            val mime = blobMime
+            val received = blobReceivedChunks
+            out?.let { runCatching { it.flush(); it.close() } }
+            blobOut = null
+            blobFile = null
+            if (file == null) return
+            if (received <= 0 && file.length() == 0L) {
+                file.delete()
+                postToast("导出失败：没收到内容")
+                return
+            }
+            Thread {
+                val error = runCatching { moveToDownloads(file, name, mime) }.exceptionOrNull()
+                file.delete()
+                postToast(
+                    if (error == null) "已保存到「下载」：$name"
+                    else "保存失败：" + (error.message ?: "未知错误"),
+                )
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun failBlob(message: String) {
+            val idle = blobOut == null && blobFile == null
+            resetBlobState()
+            if (idle) postToast("导出失败：" + message.take(120))
         }
     }
 }
