@@ -38,6 +38,17 @@ function cleanMultilineText(value: unknown, maxLength: number): string {
     .replace(/\n{4,}/g, "\n\n\n");
 }
 
+/** 标题永远只取第一行，避免把换行带进卡片标题。 */
+function deriveTitle(value: unknown, maxLength: number): string {
+  const firstLine = String(value ?? "")
+    .replace(/\u0000/g, "")
+    .replace(/\\n/g, "\n")
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .find(Boolean) ?? "";
+  return firstLine.replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+
 function normalizeTags(value: unknown): string[] {
   const raw = Array.isArray(value)
     ? value
@@ -326,7 +337,7 @@ export function normalizeDiaryEntry(raw: unknown): DiaryEntry | null {
       : new Date().toISOString();
   const body = cleanMultilineText(record.body ?? record.content ?? record.text, 6000);
   const blocks = normalizeBlocks(record.blocks, body);
-  const title = cleanText(record.title, 80) || body.slice(0, 20) || "未命名日记";
+  const title = deriveTitle(record.title, 80) || deriveTitle(body, 20) || "未命名日记";
 
   return {
     id,
@@ -382,7 +393,7 @@ export function createDiaryEntry(input: DiaryEntryInput): DiaryEntry {
     id: generateId("diary_entry"),
     characterId: cleanText(input.characterId, 120),
     characterName: cleanText(input.characterName, 80) || "角色",
-    title: cleanText(input.title, 80) || body.slice(0, 20) || "未命名日记",
+    title: deriveTitle(input.title, 80) || deriveTitle(body, 20) || "未命名日记",
     dateLabel: cleanText(input.dateLabel, 40) || formatDateLabel(now),
     mood: cleanText(input.mood, 60),
     weather: cleanText(input.weather, 60),

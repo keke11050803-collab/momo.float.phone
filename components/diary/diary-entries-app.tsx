@@ -30,6 +30,7 @@ import {
   type DiaryFontRecord,
 } from "@/lib/diary-entry-storage";
 import type { DiaryEntry, DiaryEntryBlock, DiaryEntryTimerSettings, DiaryEntryTrigger } from "@/lib/diary-entry-types";
+import { formatDiaryFailureReason } from "@/lib/diary-entry-utils";
 import { getThemeAssetDataUrl, saveThemeAssetFromBlob } from "@/lib/theme-storage";
 import { repairFontDataUrl, withFontMime } from "@/lib/font-asset";
 
@@ -309,16 +310,18 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
             character,
             draft: await generateDiaryEntryForCharacter(character.id, baseEntries, trigger),
           };
-        } catch {
-          return { status: "rejected" as const, character };
+        } catch (error) {
+          return { status: "rejected" as const, character, reason: formatDiaryFailureReason(error) };
         }
       }));
 
       const createdEntries: DiaryEntry[] = [];
       const failedNames: string[] = [];
+      const failedReasons: string[] = [];
       for (const result of results) {
         if (result.status === "rejected") {
           failedNames.push(result.character.name);
+          failedReasons.push(result.reason);
           continue;
         }
         try {
@@ -333,18 +336,20 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
             blocks: result.draft.blocks,
             trigger,
           }));
-        } catch {
+        } catch (error) {
           failedNames.push(result.character.name);
+          failedReasons.push(formatDiaryFailureReason(error));
         }
       }
 
       refreshEntries();
+      const reasonText = failedReasons[0] ? `（${failedReasons[0]}）` : "";
       if (createdEntries.length === 1 && failedNames.length === 0) {
         notify(`${createdEntries[0].characterName} 写了一篇日记。`);
       } else if (createdEntries.length > 0) {
-        notify(`已生成 ${createdEntries.length} 篇日记${failedNames.length ? `，${failedNames.length} 个失败` : ""}。`);
+        notify(`已生成 ${createdEntries.length} 篇日记，${failedNames.length} 个失败${reasonText}。`);
       } else {
-        notify(failedNames.length ? `日记生成失败：${failedNames.join("、")}` : "日记生成失败。");
+        notify(failedNames.length ? `日记生成失败：${failedNames.join("、")}${reasonText}` : "日记生成失败。");
       }
     } finally {
       setGeneratingCharacterIds(prev => prev.filter(id => !targetIds.includes(id)));

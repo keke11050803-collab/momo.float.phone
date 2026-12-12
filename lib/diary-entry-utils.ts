@@ -25,6 +25,33 @@ function cleanMultilineText(value: unknown, maxLength: number): string {
     .replace(/\n{4,}/g, "\n\n\n");
 }
 
+function normalizeOneLine(value: unknown, maxLength: number): string {
+  return String(value ?? "")
+    .replace(/\u0000/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+/** 标题永远只取第一行，避免模型输出纯文本时把换行带进标题。 */
+function deriveTitle(value: unknown, maxLength: number): string {
+  const firstLine = String(value ?? "")
+    .replace(/\u0000/g, "")
+    .replace(/\\n/g, "\n")
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .find(Boolean) ?? "";
+  return normalizeOneLine(firstLine, maxLength);
+}
+
+/** 生成失败时给用户看的原因，短、不带堆栈。 */
+export function formatDiaryFailureReason(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return "未知原因";
+  return text.length > 60 ? `${text.slice(0, 60)}…` : text;
+}
+
 function normalizeTags(value: unknown): string[] {
   const raw = Array.isArray(value)
     ? value
@@ -135,7 +162,7 @@ export function parseDiaryEntryContent(content: string): ParsedDiaryEntry {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     const body = cleanMultilineText(trimmed, 3000) || "今天也留下了一点痕迹。";
     return {
-      title: body.slice(0, 20) || "未命名日记",
+      title: deriveTitle(body, 20) || "未命名日记",
       dateLabel: "",
       mood: "",
       weather: "",
@@ -157,7 +184,7 @@ export function parseDiaryEntryContent(content: string): ParsedDiaryEntry {
   }).filter(Boolean).join("\n\n");
 
   return {
-    title: cleanText(record.title ?? record.heading, 80) || combinedBody.slice(0, 20) || "未命名日记",
+    title: deriveTitle(record.title ?? record.heading, 80) || deriveTitle(combinedBody, 20) || "未命名日记",
     dateLabel: cleanText(record.dateLabel ?? record.date ?? record.date_label, 40),
     mood: cleanText(record.mood, 60),
     weather: cleanText(record.weather, 60),
