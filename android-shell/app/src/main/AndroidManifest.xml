@@ -37,6 +37,12 @@
         <intent>
             <action android:name="android.intent.action.SET_TIMER" />
         </intent>
+        <!-- 语音识别：Android 11+ 有包可见性限制，不声明就「看不到」系统识别服务，
+             isRecognitionAvailable() 会返回 false（浮窗「按住说话」会报不可用）。
+             本机已声明 QUERY_ALL_PACKAGES，这里再加一条是保险，纯声明无副作用。 -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <!-- ══════ 深度陪伴扩展权限（仅本机自用，一次性开到位）══════

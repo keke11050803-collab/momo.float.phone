@@ -4,8 +4,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -13,8 +15,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
@@ -27,11 +33,14 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -612,6 +621,19 @@ class CallOverlayService : Service() {
     /** 条身与发送键：换主题时用它俩就地重绘，不必重开通话 */
     private var replyBar: LinearLayout? = null
     private var replySend: Button? = null
+    private var replyMic: Button? = null
+    private var replyClose: Button? = null
+    /**
+     * 浮窗「按住说话」用的系统语音识别。
+     *
+     * 不走网页那套云端转写：浮窗是后台服务，网页的 STT 配置（apiKey/baseUrl）
+     * 存在 WebView 的 localStorage 里，原生读不到；而 SpeechRecognizer 由系统
+     * 语音服务代收音频，不需要任何密钥。识别出的文字照旧走 ShellBus 的 reply
+     * 事件，网页按「用户发言」处理，和手打发送完全同一条路径。
+     */
+    private var micRecognizer: SpeechRecognizer? = null
+    private var micGeneration = 0
+    private var micPressedAt = 0L
     /** 回复条自己的位置（可拖动），与通话小窗各记各的 */
     private var replyBarX = 0
     private var replyBarY = 0
@@ -1075,19 +1097,52 @@ class CallOverlayService : Service() {
         val send = Button(this).apply {
             text = "发送"
             textSize = 13f
+            // Button 默认最小宽 88dp，一条窄条上放三个按钮会挤掉输入框
+            minWidth = 0
             setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { submitReply() }
         }
-        // 回复条只留「发送」和「收起」。
+        // 「按住说话」：浮窗被拖到别处时懒得打字，按住说、松手就发。
+        // 用触摸事件而不是点击事件：ACTION_DOWN 开始听、ACTION_UP 停止并等结果。
+        val mic = Button(this).apply {
+            text = "按住说话"
+            textSize = 12f
+            minWidth = 0
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = null
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startOverlayDictation()
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        endOverlayDictation()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        cancelOverlayDictation()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        // 回复条只留「按住说话」「发送」「收起」。
         // 原先还有个「回到通话」——用户反馈条上不要它：想回全屏直接轻点浮窗即可，
-        // 一条窄条上挤三个按钮反而容易点错。
+        // 一条窄条上挤太多按钮反而容易点错。
         val close = Button(this).apply {
             text = "收起"
             textSize = 13f
+            minWidth = 0
             background = null
             setOnClickListener { removeReplyBar() }
         }
         bar.addView(replyInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(mic, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
         bar.addView(send, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1098,6 +1153,8 @@ class CallOverlayService : Service() {
         ))
         replyBar = bar
         replySend = send
+        replyMic = mic
+        replyClose = close
         paintReplyTheme(theme)
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -1192,6 +1249,10 @@ class CallOverlayService : Service() {
         replyInput = null
         replyBar = null
         replySend = null
+        replyMic = null
+        replyClose = null
+        // 条没了就别让麦克风还开着
+        finishOverlayDictation()
         main.post { runCatching { windowManager.removeView(view) } }
     }
 
@@ -1206,10 +1267,9 @@ class CallOverlayService : Service() {
             cornerRadius = dp(8).toFloat()
             setColor(theme.accent)
         }
-        // 「收起」在布局里是第 3 个子控件（前两个是输入框和发送）
-        for (index in 2 until bar.childCount) {
-            (bar.getChildAt(index) as? Button)?.setTextColor(theme.muted)
-        }
+        // 按字段上色，别按 child 下标——加/减按钮时下标会错位
+        replyMic?.setTextColor(theme.text)
+        replyClose?.setTextColor(theme.muted)
     }
 
     /** 配色变了：已弹出的回复条就地重绘（网页侧调完立刻能看到效果）。 */
@@ -1233,5 +1293,144 @@ class CallOverlayService : Service() {
         // 送给网页，按「用户发言」走一趟正常对话轮（会落聊天记录、触发角色回复）
         ShellBus.dispatchOverlayEvent("reply", JSONObject().put("text", text).put("callId", currentCallId))
         removeReplyBar()
+    }
+
+    private fun toast(message: String) {
+        main.post {
+            runCatching { Toast.makeText(this@CallOverlayService, message, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** 兜底：系统有时候不回 onResults，8 秒后自动放弃，别让按钮一直挂在「识别中…」 */
+    private val micTimeout = Runnable {
+        if (micRecognizer != null) {
+            finishOverlayDictation()
+            toast("没听清，再说一次")
+        }
+    }
+
+    private fun startOverlayDictation() {
+        if (micRecognizer != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            toast("还没允许麦克风：回 App 里允许一次再按住说")
+            ShellBus.dispatchOverlayEvent("needPermission")
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("这台手机没有可用的系统语音识别，先打字吧")
+            return
+        }
+        micGeneration += 1
+        val generation = micGeneration
+        // 安卓 13+ 优先离线识别：不联网、出字快，也不受后台网络限制影响。
+        // 注意 isOnDeviceRecognitionAvailable 是 API 33 才有的，不能拿 S(31) 判。
+        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
+        val recognizer = runCatching {
+            if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            else SpeechRecognizer.createSpeechRecognizer(this)
+        }.getOrNull()
+        if (recognizer == null) {
+            toast("语音识别启动失败")
+            return
+        }
+        micRecognizer = recognizer
+        micPressedAt = System.currentTimeMillis()
+        replyMic?.text = "松开发送"
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            private fun stillCurrent(): Boolean = generation == micGeneration
+
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!stillCurrent()) return
+                // 边听边显示：让用户看见系统真在听，识别偏了能立刻松手重说。
+                val text = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (text.isNotEmpty()) replyInput?.setText(text)
+            }
+
+            override fun onResults(results: Bundle?) {
+                if (!stillCurrent()) return
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                finishOverlayDictation()
+                if (text.isEmpty()) {
+                    toast("没听清，再说一次")
+                    return
+                }
+                replyInput?.setText(text)
+                // 复用原来的发送路径：落聊天记录、触发角色回复、条自动收起
+                submitReply()
+            }
+
+            override fun onError(error: Int) {
+                if (!stillCurrent()) return
+                finishOverlayDictation()
+                val message = when (error) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "麦克风权限被拒绝"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "系统语音识别网络错误"
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再说一次"
+                    SpeechRecognizer.ERROR_AUDIO -> "录音出错"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别正忙，稍后再试"
+                    SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "系统语音识别服务出错"
+                    else -> "语音识别失败（$error）"
+                }
+                toast(message)
+            }
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        }
+        val started = runCatching { recognizer.startListening(intent) }.isSuccess
+        if (!started) {
+            finishOverlayDictation()
+            toast("语音识别启动失败")
+        }
+    }
+
+    /** 松手：太短的当误触丢掉，够长的停止录音等结果。 */
+    private fun endOverlayDictation() {
+        val recognizer = micRecognizer ?: return
+        if (System.currentTimeMillis() - micPressedAt < 400L) {
+            finishOverlayDictation()
+            toast("说话太短，按住多说一会儿")
+            return
+        }
+        replyMic?.text = "识别中…"
+        runCatching { recognizer.stopListening() }
+        main.postDelayed(micTimeout, 8_000L)
+    }
+
+    /** 拖动条身等打断场景：直接取消，不留 toast。 */
+    private fun cancelOverlayDictation() = finishOverlayDictation()
+
+    private fun finishOverlayDictation() {
+        micGeneration += 1
+        main.removeCallbacks(micTimeout)
+        val recognizer = micRecognizer
+        micRecognizer = null
+        replyMic?.text = "按住说话"
+        if (recognizer != null) {
+            runCatching { recognizer.cancel() }
+            runCatching { recognizer.destroy() }
+        }
     }
 }

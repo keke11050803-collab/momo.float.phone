@@ -43,8 +43,9 @@ android {
         // 1.0.29：AndroidShell / PhoneWidget 使用顶层 nonce 桥，第三方 iframe 无法调用原生能力。
         // 1.0.30：整包换壳，并补回「导出备份」落盘（blob: 分块抓回写「下载」）；去掉调试用 HarnessAgent。
         // 1.0.31：延时截屏（先切到别的 App 再截），排队标志挡住重复点击。
-        versionCode 30
-        versionName "1.0.31"
+        // 1.0.32：通话浮窗快捷条加「按住说话」（系统语音识别，松手直接发）。
+        versionCode 31
+        versionName "1.0.32"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 
