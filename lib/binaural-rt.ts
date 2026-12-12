@@ -12,6 +12,8 @@
 //
 // 只有戴耳机才成立；外放会变糊。
 
+import { HRIR360, MIX_NORM } from "./binaural-hrir360";
+
 export type BinauralPlace = "left" | "right" | "behind" | "front";
 
 /** 每侧一条 300 字节 WAV（16bit/48k/128tap），能量归一后两耳合计 2.0 */
@@ -141,10 +143,11 @@ export function pickPlace(): BinauralPlace {
 export const ALL_PLACES: BinauralPlace[] = ["front", "left", "behind", "right"];
 
 const PLACE_BY_WORD: Record<string, BinauralPlace> = {
-    面前: "front", 正前: "front", 正面: "front",
-    左耳: "left", 左边: "left", 左侧: "left",
-    右耳: "right", 右边: "right", 右侧: "right",
+    面前: "front", 正前: "front", 正面: "front", 跟前: "front", 前方: "front", 正前方: "front",
+    左耳: "left", 左边: "left", 左侧: "left", 左手边: "left",
+    右耳: "right", 右边: "right", 右侧: "right", 右手边: "right",
     脑后: "behind", 身后: "behind", 背后: "behind", 后面: "behind",
+    后脑勺: "behind", 正后方: "behind",
 };
 
 const PLACE_WORDS = Object.keys(PLACE_BY_WORD).sort((a, b) => b.length - a.length).join("|");
@@ -165,10 +168,31 @@ export type CallNearHint = "near" | "far" | null;
  * 不然 TTS 会把「左耳右耳」也念出来，字幕里也会多一串符号。
  * 没写标记就返回空路线（=沿用老的随机贴耳）。
  */
+/**
+ * 没写 @标记 时，从台词本身判断远近。
+ * 「贴到你耳边」「凑近一点」「在我耳边说」这种句子以前完全没人读，
+ * 于是贴耳效果从来没触发过——用户听到的就是「没有贴耳的声音」。
+ */
+const NEAR_TEXT_RE = /(?:耳边|耳畔|贴着|凑近|靠近|挨近|低语|耳语|气声|悄悄话)/;
+const FAR_TEXT_RE = /(?:退开|退远|离远|拉开|远远地|远远的|老远)/;
+
+export function inferNearFromText(text: string): CallNearHint {
+    if (FAR_TEXT_RE.test(text)) return "far";
+    if (NEAR_TEXT_RE.test(text)) return "near";
+    return null;
+}
+
+/** 试听用：把「上一句停在哪儿」清掉，让下一句直接从指定方位开始 */
+export function resetCallRoute() {
+    _lastPlace = null;
+    _pinned = null;
+    _pinLeft = 0;
+}
+
 export function takeRouteTag(text: string): { text: string; route: BinauralPlace[]; near: CallNearHint } {
     const m = text.match(ROUTE_TAG_RE);
     // 没写标记不代表角色不想控制方向：退一步从台词里的动作词读方位。
-    if (!m) return { text, route: inferRouteFromText(text), near: null };
+    if (!m) return { text, route: inferRouteFromText(text), near: inferNearFromText(text) };
     const route: BinauralPlace[] = [];
     let near: CallNearHint = null;
     for (const tok of m[1].match(TOKEN_RE) || []) {
@@ -179,31 +203,61 @@ export function takeRouteTag(text: string): { text: string; route: BinauralPlace
             near = FAR_WORDS.split("|").includes(tok) ? "far" : "near";
         }
     }
+    if (!near) near = inferNearFromText(text);
     const cleaned = (text.slice(0, m.index) + text.slice((m.index || 0) + m[0].length)).replace(/[ \t]{2,}/g, " ").trim();
     return { text: cleaned, route, near };
 }
 
 /**
- * 角色不一定写 @位置（老预设里那一条还只是「可选」），所以再从台词本身的
- * 动作词里读一遍方位：「我凑到你左耳边」「绕到你身后」「退到你面前」——
- * 只要话里真的有动作+方位，声音就真的换到那边。这是角色最自然的控制方式。
- * 只认「凑/贴/绕/走/移/转/到/在……的+方位」，不认光秃秃的「左边」
- * （「左边有点疼」这种不该把声音拽走）。
+ * 角色不一定写 @位置（自带预设里那一条是「可选」，用户自己导入的角色卡里
+ * 根本没有），所以再从台词本身的动作词里读一遍方位。
+ *
+ * 老版本只认「凑/贴/靠/绕/走/移/挪/转/滑/退/站/坐/蹲/趴」+ 方位，于是
+ * 「我到你左边了」「我在你左边」「换到左边去」「往你右边挪了挪」全被漏掉；
+ * 漏掉之后声音就停在上一句那一侧——用户听到的正是「说左边，声音跑右边」。
+ *
+ * 现在补三件事：
+ *   1) 「到/在/来/去/往/向/朝/换/从」也算移动词（口语里最常用的就是这几个）；
+ *   2) 动词和方位之间允许夹「着你/您的/过了」这类连接词；
+ *   3) 「左边一点」「右边过去」这种方位在前、动作在后的说法也认。
+ * 仍然不认同光秃秃的「左边」（「你左边那个人是谁」不该把声音拽走），
+ * 方位后面跟的必须是明确的移动词或「一点/那边」。
  */
+const PLACE_ALT = Object.keys(PLACE_BY_WORD)
+    .sort((a, b) => b.length - a.length)
+    .join("|");
+const MOVE_VERB = "凑|贴|靠|绕|走|移|挪|转|滑|退|站|坐|蹲|趴|来|到|往|向|朝|去|换|从|扑|钻|爬|跟|偏|蹲到|凑到|贴到|走到|移到|挪到";
+// 动词在前：我到你左边 / 坐到你左边 / 换到左边去 / 从你右边 / 来我左边
 const MOVE_TO_PLACE_RE = new RegExp(
-    `(?:凑|贴|靠|绕|走|移|挪|转|滑|退|站|坐|蹲|趴|凑近|贴近)(?:近|到|向|过|回|了|来|去|在)*` +
-    `(?:你|您)?的?(左耳|左边|左侧|右耳|右边|右侧|身后|背后|脑后|面前|跟前)`,
+    `(?:${MOVE_VERB})(?:近|到|向|往|过|回|了|来|去|上|下|着|跟)*(?:你|您|我|咱)?的?(${PLACE_ALT})`,
+    "g",
+);
+// 「在+人称+方位」：「我在你左边」——「在」不能当普通移动词，
+// 否则「现在左边没人」也会把声音拽过去，所以单开一条，必须带人称。
+const AT_PLACE_RE = new RegExp(`在(?:你|您|我|咱)的?(${PLACE_ALT})`, "g");
+// 方位在前：左边一点 / 右边过去 / 左耳凑近
+const PLACE_THEN_MOVE_RE = new RegExp(
+    `(${PLACE_ALT})(?:一点|点儿|那边|这边|过去|过来|靠|凑|贴|挪|移|走|转|绕|退)`,
+    "g",
 );
 
+function placeOfWord(w: string): BinauralPlace {
+    return PLACE_BY_WORD[w]
+        ?? (w.includes("左") ? "left" : w.includes("右") ? "right" : "front");
+}
+
 export function inferRouteFromText(text: string): BinauralPlace[] {
+    const hits: { at: number; place: BinauralPlace }[] = [];
+    for (const re of [MOVE_TO_PLACE_RE, AT_PLACE_RE, PLACE_THEN_MOVE_RE]) {
+        for (const m of text.matchAll(re)) {
+            if (!m[1]) continue;
+            hits.push({ at: m.index ?? 0, place: placeOfWord(m[1]) });
+        }
+    }
+    hits.sort((a, b) => a.at - b.at);
     const route: BinauralPlace[] = [];
-    for (const m of text.matchAll(new RegExp(MOVE_TO_PLACE_RE.source, "g"))) {
-        const w = m[1];
-        const place: BinauralPlace = w.includes("左") ? "left"
-            : w.includes("右") ? "right"
-            : (w === "身后" || w === "背后" || w === "脑后") ? "behind"
-            : "front";
-        if (route[route.length - 1] !== place) route.push(place);
+    for (const h of hits) {
+        if (route[route.length - 1] !== h.place) route.push(h.place);
         if (route.length >= 3) break;
     }
     return route;
@@ -224,26 +278,43 @@ const ORBIT: BinauralPlace[] = ["front", "right", "behind", "left"];
 function walkFrom(start: BinauralPlace): BinauralPlace[] {
     const idx = Math.max(0, ORBIT.indexOf(start));
     const dir = Math.random() < 0.5 ? 1 : -1;
-    const steps = 1 + Math.floor(Math.random() * 3);
     const plan: BinauralPlace[] = [start];
-    for (let s = 1; s <= steps; s++) {
-        const next = ORBIT[(((idx + dir * s) % 4) + 4) % 4];
-        if (next !== plan[plan.length - 1]) plan.push(next);
-    }
+    // 一次只挪一格：以前 1~3 格，短句里就能转半圈，听上去像风扇。
+    const next = ORBIT[(((idx + dir) % 4) + 4) % 4];
+    if (next !== start) plan.push(next);
     return plan;
 }
 
+/** 角色明确说了方位后，接下来几句钉在那儿，不再自己乱走 */
+let _pinned: BinauralPlace | null = null;
+let _pinLeft = 0;
+
 /**
- * 本句实际要走的路线：把「上一句的位置」接在当前路线前面，
- * 这样跨句也是滑过去的。返回的长度>=1。
+ * 本句实际要走的路线。
+ * 硬规则：角色一旦说了方位，那就是命令 —— 本句必须落到那儿，
+ * 而且之后几句原地待着，不允许“自动寻路”把它偷走。
+ * 只有角色没指定的句子，才允许缓慢挪动（大多数句原地不动）。
  */
 export function planCallRoute(route: BinauralPlace[]): BinauralPlace[] {
-    let plan = route.filter((p, i) => route[i - 1] !== p);
-    if (plan.length === 0) {
-        // 没写标记：自动走一段。从上一句停的位置继续沿头绕 1~3 个点位，
-        // 整场对话听下来人是持续在你身边转的，不会再钉在一只耳朵上。
-        plan = walkFrom(_lastPlace ?? pickPlace());
+    const asked = route.filter((p, i) => route[i - 1] !== p);
+    if (asked.length > 0) {
+        _pinned = asked[asked.length - 1];
+        _pinLeft = 4;
+        let plan = asked;
+        if (_lastPlace && plan[0] !== _lastPlace) plan = [_lastPlace, ...plan];
+        _lastPlace = plan[plan.length - 1];
+        return plan;
     }
+    if (_pinned && _pinLeft > 0) {
+        _pinLeft -= 1;
+        const plan = _lastPlace && _lastPlace !== _pinned ? [_lastPlace, _pinned] : [_pinned];
+        _lastPlace = _pinned;
+        return plan;
+    }
+    _pinned = null;
+    // 没写标记：大部分句子原地不动，偶尔挪一格，整场听下来是慢慢挪而不是画圈。
+    const stay = !_lastPlace || Math.random() < 0.62;
+    let plan = stay ? [_lastPlace ?? pickPlace()] : walkFrom(_lastPlace!).slice(-1);
     // 接上上一句的位置：跨句也是滑过去的，不会“新句子又从头开始”
     if (_lastPlace && plan[0] !== _lastPlace) plan = [_lastPlace, ...plan];
     _lastPlace = plan[plan.length - 1];
@@ -251,36 +322,41 @@ export function planCallRoute(route: BinauralPlace[]): BinauralPlace[] {
 }
 
 /** 纯逻辑：把路线拆成「每一段从哪个通道淡到哪个通道」，方便单测 */
-// 与服务端 HALF_TURN=6s（180°/6s）同口径：角速度 30°/s。
-// 句子太短装不下就按剩余时长等比压缩；太长则走完到点停住（到达语义，不是匀速跑满）。
+// 与服务端 HALF_TURN=6s（180°/6s）同口径；但听感上 30°/s 仍然像风扇，
+// 真实的人在你身边绕，一秒最多也就挪十几度。
 const ANGLE: Record<BinauralPlace, number> = { front: 0, left: 90, behind: 180, right: 270 };
-const DEG_PER_SEC = 30;
-function legSeconds(a: BinauralPlace, b: BinauralPlace) {
-    let d = Math.abs(ANGLE[a] - ANGLE[b]) % 360;
-    if (d > 180) d = 360 - d;                       // 走短的那一边
-    return Math.max(0.6, d / DEG_PER_SEC);
-}
+const DEG_PER_SEC = 18;
 
 export function routeSegments(plan: BinauralPlace[], dur: number) {
-    const segs: { from: BinauralPlace; to: BinauralPlace; t0: number; t1: number }[] = [];
-    if (plan.length === 0) return segs;
+    return angleSegments(plan.map((p) => ANGLE[p]), dur);
+}
+
+/**
+ * 数值版分段：直接给角度（0–360，0 正前、90 左），不让调用方被四个名字卡住。
+ * 试听面板拖到 37° 就走这条。
+ */
+export function angleSegments(angles: number[], dur: number) {
+    const segs: { from: number; to: number; t0: number; t1: number }[] = [];
+    if (angles.length === 0) return segs;
     const total = Math.max(0.05, dur);
-    if (plan.length === 1) {
-        segs.push({ from: plan[0], to: plan[0], t0: 0, t1: total });
+    if (angles.length === 1) {
+        segs.push({ from: angles[0], to: angles[0], t0: 0, t1: total });
         return segs;
     }
-    const legs = [];
+    const legs: number[] = [];
     let natural = 0;
-    for (let i = 0; i < plan.length - 1; i++) {
-        const s = legSeconds(plan[i], plan[i + 1]);
+    for (let i = 0; i < angles.length - 1; i++) {
+        let d = Math.abs(angles[i] - angles[i + 1]) % 360;
+        if (d > 180) d = 360 - d;                   // 走短的那一边
+        const s = Math.max(1.4, d / DEG_PER_SEC);
         legs.push(s);
         natural += s;
     }
     const scale = natural > total ? total / natural : 1;
     let t = 0;
-    for (let i = 0; i < plan.length - 1; i++) {
+    for (let i = 0; i < angles.length - 1; i++) {
         const span = Math.max(0.05, legs[i] * scale);
-        segs.push({ from: plan[i], to: plan[i + 1], t0: t, t1: Math.min(total, t + span) });
+        segs.push({ from: angles[i], to: angles[i + 1], t0: t, t1: Math.min(total, t + span) });
         t += span;
     }
     return segs;
@@ -289,110 +365,259 @@ export function routeSegments(plan: BinauralPlace[], dur: number) {
 export type MorphChain = {
     input: AudioNode;
     output: AudioNode;
-    /** 在 when 之后的 dur 秒内，沿 plan 走完并把远近收到 near */
-    schedule: (plan: BinauralPlace[], near: CallNearHint, when: number, dur: number) => void;
+    /** 在 when 之后的 dur 秒内，沿 route 走完并把远近收到 near。
+     *  route 里既能放四个名字，也能直接放角度（0–360，0 正前、90 左）。 */
+    schedule: (route: RouteStep[], near: CallNearHint, when: number, dur: number) => void;
     dispose: () => void;
 };
 
-/**
- * 每个位置离你多远，就给多大电平、压多少高频。
- * 四组 IR 导出时被归一成「同样响」，前后和距离感被抹平了，只剩左右——
- * 这就是「只能从左滑到右、没有远近」的根因。这里按真实距离（0.25/0.31/0.42m）
- * 分别给增益和低通，前面听着远一点、闷一点，耳朵边上最近最亮。
- */
-const PLACE_GAIN: Record<BinauralPlace, number> = { left: 1, right: 1, behind: 0.84, front: 0.62 };
-const PLACE_TONE: Record<BinauralPlace, number> = { left: 20000, right: 20000, behind: 9000, front: 5200 };
-/** 留出 headroom，给后面的限幅器留余量，避免四路叠加过载（炸麦） */
-const MASTER_BASE = 0.9;
+export type RouteStep = BinauralPlace | number;
 
-/** 四组 IR 一次性铺好，每句只改增益——不需要重新解码或重建节点 */
+/**
+ * 留出 headroom：24 组卷积同时铺着 + 用户音量滑块很容易冲过 0dB，
+ * 用户实报的「炸麦」就是这个。先降总电平，再用后面的软限幅兜底。
+ */
+const MASTER_BASE = 0.72;
+
+/**
+ * 全向渲染：KU100 的 circ360 数据每 1° 都有，但手机端不能开 360 路卷积。
+ * 这里每 15° 铺一格（24 格 = 一圈），任意角度落到相邻两格之间时按等功率
+ * 混合两格——于是「声音在哪个角度」是连续的，而不是只有四个固定点位。
+ */
+const SLOT_DEG = 15;
+const SLOT_N = HRIR360.length;
+
+/** 「正后方」左右轮流偏 12°，让人耳把 180° 判成「背后偏左 / 背后偏右」 */
+let _backPanSign = 1;
+
+/**
+ * 语义位置 → 角度（KU100 约定：0° 正前、90° 左、180° 后、270° 右）。
+ * 只有四个名字，但渲染是连续角度，路线中间会真的经过 30°、45°、120°……
+ */
+function angleOf(p: BinauralPlace): number {
+    if (p === "behind") {
+        _backPanSign = -_backPanSign;
+        return 180 + 12 * _backPanSign;
+    }
+    return ANGLE[p];
+}
+
+/** route 里混着名字和角度时，统一换成角度（名字走 angleOf，带背后抖动） */
+function toAngle(x: RouteStep): number {
+    return typeof x === "number" ? x : angleOf(x);
+}
+
+/** 角度回到最接近的四个名字：只在降级路径（单点卷积）用得到 */
+export function placeOfAngle(a: number): BinauralPlace {
+    const n = ((a % 360) + 360) % 360;
+    if (n < 45 || n >= 315) return "front";
+    if (n < 135) return "left";
+    if (n < 225) return "behind";
+    return "right";
+}
+
+/**
+ * 跨格混合的能量修正：等功率权重直接叠两条真实 HRIR，中间角度电平会跑（实测差 5dB）。
+ * 表里存的是 f = 0.25 / 0.5 / 0.75 三个实测点，两端为 1，中间线性插值。
+ */
+function mixNorm(i0: number, f: number): number {
+    if (f <= 0 || f >= 1) return 1;
+    const c = MIX_NORM[i0];
+    if (!c || c.length < 3) return 1;
+    const knot = [1, c[0], c[1], c[2], 1];
+    const x = f * 4;
+    const k = Math.min(3, Math.floor(x));
+    const t = x - k;
+    return knot[k] + (knot[k + 1] - knot[k]) * t;
+}
+
+/** tanh 软限幅：超过 ±1 的地方平滑压住，比硬削波少很多毛刺 */
+function makeSoftClipCurve(): Float32Array {
+    const n = 2048;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * 2 - 1;
+        curve[i] = Math.tanh(1.25 * x) / Math.tanh(1.25);
+    }
+    return curve;
+}
+
+/**
+ * 从 base64 WAV 直接摊成 AudioBuffer（跳过 decodeAudioData）。
+ * 24 个方位 × 2 耳 = 48 条，走 decodeAudioData 会连续 await 48 次，
+ * 在安卓上首句会有几百毫秒的「没声音」；这里纯同步搬运，几毫秒完事。
+ */
+function decodeIr(ctx: AudioContext, b64: string): AudioBuffer {
+    const bin = atob(b64);
+    const n = (bin.length - 44) >> 1;
+    const buf = ctx.createBuffer(1, n, 48000);
+    const ch = buf.getChannelData(0);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const view = new DataView(bytes.buffer, 44, n * 2);
+    for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+    return buf;
+}
+
+/** 24 路卷积一次性铺好，每句只改增益——不需要重新解码或重建节点 */
 export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | null> {
-    const irs = await Promise.all(ALL_PLACES.map((p) => loadHrir(ctx, p)));
-    if (irs.some((ir) => !ir)) return null;
+    let irs: { l: AudioBuffer; r: AudioBuffer }[];
+    try {
+        irs = HRIR360.map((e) => ({ l: decodeIr(ctx, e.l), r: decodeIr(ctx, e.r) }));
+    } catch {
+        return null;
+    }
+    if (irs.length !== SLOT_N || SLOT_N === 0) return null;
+
     const mono = ctx.createChannelMerger(1);
-    const master = ctx.createGain();
+    const sum = ctx.createGain();               // 总电平（远近）
+    const shadow = ctx.createStereoPanner();    // 贴耳时的头影：按方位把远耳压下去
+    // 贴耳的「近讲」音色：低频胸腔共鸣 +3dB，齿音/气声 +2dB
+    const proxBass = ctx.createBiquadFilter();
+    proxBass.type = "lowshelf";
+    proxBass.frequency.value = 190;
+    proxBass.gain.value = 0;
+    const proxAir = ctx.createBiquadFilter();
+    proxAir.type = "highshelf";
+    proxAir.frequency.value = 6200;
+    proxAir.gain.value = 0;
     // 远近的「音色」：越远高频越少（空气吸收 + 房间吸收）
     const distanceFilter = ctx.createBiquadFilter();
     distanceFilter.type = "lowpass";
     distanceFilter.frequency.value = 20000;
     distanceFilter.Q.value = 0.707;
-    // 限幅：四路卷积叠加 + 用户音量很容易冲过 0dB，过载就是听感上的「炸麦」
+    // 阈值 -2dB/8:1：以前 -10dB/20:1 等于把每句压成同一个响度，
+    // 「凑到耳边」和「站在旁边」听起来一样大——用户实报「没有贴耳的声音」。
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -6;
-    limiter.knee.value = 3;
-    limiter.ratio.value = 12;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.2;
-    const gains = new Map<BinauralPlace, GainNode>();
-    const nodes: AudioNode[] = [mono, master, distanceFilter, limiter];
-    ALL_PLACES.forEach((place, i) => {
-        const ir = irs[i] as Ir;
+    limiter.threshold.value = -2;
+    limiter.knee.value = 4;
+    limiter.ratio.value = 8;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.25;
+    const softClip = ctx.createWaveShaper();
+    softClip.curve = makeSoftClipCurve();
+    softClip.oversample = "2x";
+
+    const nodes: AudioNode[] = [mono, sum, shadow, proxBass, proxAir, distanceFilter, limiter, softClip];
+    const slotGains: GainNode[] = [];
+    for (const ir of irs) {
         const cl = ctx.createConvolver();
-        cl.normalize = false;                       // 同 createBinauralChain：必须赋值 buffer 前设
+        cl.normalize = false;                   // 同 createBinauralChain：必须赋值 buffer 前设
         cl.buffer = ir.l;
         const cr = ctx.createConvolver();
         cr.normalize = false;
         cr.buffer = ir.r;
         const merge = ctx.createChannelMerger(2);
-        // 这一路自己的「距离音色」：越远越闷，前后不再是同一个响度
-        const tone = ctx.createBiquadFilter();
-        tone.type = "lowpass";
-        tone.frequency.value = PLACE_TONE[place];
-        tone.Q.value = 0.707;
         const g = ctx.createGain();
-        g.gain.value = 0;
+        g.gain.value = 0;                       // 每句由 schedule 淡到目标权重
         mono.connect(cl);
         mono.connect(cr);
         cl.connect(merge, 0, 0);
         cr.connect(merge, 0, 1);
-        merge.connect(tone);
-        tone.connect(g);
-        g.connect(master);
-        gains.set(place, g);
-        nodes.push(cl, cr, merge, tone, g);
-    });
-    master.gain.value = MASTER_BASE;
-    master.connect(distanceFilter);
+        merge.connect(g);
+        g.connect(sum);
+        slotGains.push(g);
+        nodes.push(cl, cr, merge, g);
+    }
+    sum.gain.value = MASTER_BASE;
+    sum.connect(shadow);
+    shadow.connect(proxBass);
+    proxBass.connect(proxAir);
+    proxAir.connect(distanceFilter);
     distanceFilter.connect(limiter);
+    limiter.connect(softClip);
+
     return {
         input: mono,
-        output: limiter,
+        output: softClip,
         dispose: () => { for (const n of nodes) { try { n.disconnect(); } catch {} } },
-        schedule: (plan, near, when, dur) => {
-            if (!plan.length) return;
+        schedule: (route, near, when, dur) => {
+            const angles = route.map(toAngle);
+            if (!angles.length) return;
             const now = Math.max(when, ctx.currentTime);
-            // 起点先归零，避免上一句残留的增益叠上去
-            for (const [, g] of gains) g.gain.setValueAtTime(0, now);
-            const head = gains.get(plan[0]);
-            if (head) head.gain.setValueAtTime(PLACE_GAIN[plan[0]], now);
-            for (const seg of routeSegments(plan, dur)) {
-                const a = gains.get(seg.from);
-                const b = gains.get(seg.to);
-                if (!a || !b) continue;
+
+            // 上一句的自动化全部清掉，否则残留的权重会和新的一句叠加
+            for (const g of slotGains) {
+                g.gain.cancelScheduledValues(0);
+                g.gain.setValueAtTime(0, now);
+            }
+
+            let live = new Set<number>();
+            // 把某个角度铺到 24 格里：落在哪两格之间就按等功率混这两格
+            const put = (angle: number, t: number) => {
+                const a = ((angle % 360) + 360) % 360;
+                const i0 = Math.floor(a / SLOT_DEG) % SLOT_N;
+                const i1 = (i0 + 1) % SLOT_N;
+                const f = (a - i0 * SLOT_DEG) / SLOT_DEG;
+                const c = mixNorm(i0, f);
+                const w0 = Math.cos((f * Math.PI) / 2) * c;
+                const w1 = Math.sin((f * Math.PI) / 2) * c;
+                const instant = t <= now + 0.001;
+                for (const idx of live) {
+                    if (idx === i0 || idx === i1) continue;
+                    const p = slotGains[idx].gain;
+                    if (instant) p.setValueAtTime(0, t);
+                    else p.linearRampToValueAtTime(0, t);
+                }
+                for (const [idx, w] of [[i0, w0], [i1, w1]] as [number, number][]) {
+                    const p = slotGains[idx].gain;
+                    if (instant) p.setValueAtTime(w, t);
+                    else p.linearRampToValueAtTime(w, t);
+                }
+                live = new Set([i0, i1]);
+            };
+
+            // 起点就位，然后沿路线一段一段走过去（每段按 50ms 一格的密度铺权重）
+            let prev = angles[0];
+            put(prev, now);
+            for (const seg of angleSegments(angles, dur)) {
                 if (seg.from === seg.to) continue;
+                const target = seg.to;
+                // 走短的那一边：-180..180
+                const delta = (((target - prev) % 360) + 540) % 360 - 180;
                 const span = Math.max(0.05, seg.t1 - seg.t0);
-                const steps = Math.min(80, Math.max(6, Math.round(span / 0.05)));
+                const steps = Math.min(120, Math.max(8, Math.round(span / 0.05)));
                 for (let s = 1; s <= steps; s++) {
                     const x = s / steps;
-                    // 缓入缓出+等功率：sqrt(x) 在端点导数为无穷，到点那一下会“扇”一下；
-                    // smoothstep 让声音在每个位置上停稳再走，听感才是人真的绕过去。
-                    const e = x * x * (3 - 2 * x);
-                    const t = now + seg.t0 + span * x;
-                    // 目标电平按目标位置自己的距离算，走过去的同时也在靠近/远离
-                    a.gain.linearRampToValueAtTime(PLACE_GAIN[seg.from] * Math.cos(e * Math.PI / 2), t);
-                    b.gain.linearRampToValueAtTime(PLACE_GAIN[seg.to] * Math.sin(e * Math.PI / 2), t);
+                    const e = x * x * (3 - 2 * x);  // 缓入缓出，到点停稳再走
+                    put(prev + delta * e, now + seg.t0 + span * x);
                 }
+                prev = target;
             }
+
             // 远近：电平 + 高频一起收，才像「真的退远了」；只改音量会像拧旋钮
             const span = Math.min(1.2, Math.max(0.35, dur * 0.35));
-            master.gain.setValueAtTime(MASTER_BASE, now);
+            sum.gain.cancelScheduledValues(now);
+            sum.gain.setValueAtTime(MASTER_BASE, now);
+            distanceFilter.frequency.cancelScheduledValues(now);
             distanceFilter.frequency.setValueAtTime(20000, now);
+            proxBass.gain.cancelScheduledValues(now);
+            proxBass.gain.setValueAtTime(proxBass.gain.value, now);
+            proxAir.gain.cancelScheduledValues(now);
+            proxAir.gain.setValueAtTime(proxAir.gain.value, now);
+            // 头影：贴耳时按「声音在哪一侧」把另一只耳压下去
+            const theta = (prev * Math.PI) / 180;
+            shadow.pan.cancelScheduledValues(now);
+            shadow.pan.setValueAtTime(shadow.pan.value, now);
+            shadow.pan.linearRampToValueAtTime(
+                near === "near" ? -0.72 * Math.sin(theta) : 0,
+                now + span,
+            );
             if (near === "near") {
-                master.gain.linearRampToValueAtTime(MASTER_BASE * 1.12, now + span);
-                distanceFilter.frequency.linearRampToValueAtTime(18000, now + span);
+                // 总电平只抬 1.2dB：抬多了直接炸（上次的教训），
+                // 真正让它听成「贴耳」的是头影 -8dB + 近讲音色。
+                sum.gain.linearRampToValueAtTime(MASTER_BASE * 1.12, now + span);
+                distanceFilter.frequency.linearRampToValueAtTime(19000, now + span);
+                proxBass.gain.linearRampToValueAtTime(3, now + span);
+                proxAir.gain.linearRampToValueAtTime(2, now + span);
             } else if (near === "far") {
-                master.gain.linearRampToValueAtTime(MASTER_BASE * 0.48, now + span);
+                sum.gain.linearRampToValueAtTime(MASTER_BASE * 0.5, now + span);
                 distanceFilter.frequency.linearRampToValueAtTime(3200, now + span);
+                proxBass.gain.linearRampToValueAtTime(0, now + span);
+                proxAir.gain.linearRampToValueAtTime(-2, now + span);
+            } else {
+                proxBass.gain.linearRampToValueAtTime(0, now + span);
+                proxAir.gain.linearRampToValueAtTime(0, now + span);
             }
         },
     };

@@ -2,7 +2,7 @@
 
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
 import { loadVoiceConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
-import { createBinauralChain, createMorphChain, loadHrir, pickPlace, planCallRoute, type BinauralPlace, type CallNearHint } from "./binaural-rt";
+import { createBinauralChain, createMorphChain, loadHrir, pickPlace, placeOfAngle, planCallRoute, type BinauralPlace, type CallNearHint, type RouteStep } from "./binaural-rt";
 
 export type VoiceApiConfigResolved = VoiceApiConfig;
 
@@ -434,7 +434,7 @@ function playAudioBlobElement(blob: Blob): { promise: Promise<void>; abort: () =
  */
 export function playAudioBlob(
     blob: Blob,
-    opts?: { binaural?: boolean; route?: BinauralPlace[] | null; near?: CallNearHint },
+    opts?: { binaural?: boolean; route?: BinauralPlace[] | null; routeAngles?: number[] | null; near?: CallNearHint },
 ): { promise: Promise<void>; abort: () => void } {
     const ctx = getAudioContext();
     if (!ctx) return playAudioBlobElement(blob);
@@ -498,7 +498,11 @@ export function playAudioBlob(
                 // 四路 IR 同时卷积 + 增益交叉淡化：声音会沿路线慢慢绕过人头，
                 // 而不是「每句换一个位置」地硬切；上一句停在哪儿，这一句从那儿接着走。
                 if (opts?.binaural) {
-                    const plan = planCallRoute(opts.route || []);
+                    // routeAngles：试听面板直接给角度（0–360），不经过四个名字；
+                    // 有它就不用 planCallRoute，否则“钉住/自己挪”那套会把它盖掉。
+                    const plan: RouteStep[] = opts.routeAngles && opts.routeAngles.length
+                        ? opts.routeAngles
+                        : planCallRoute(opts.route || []);
                     let tail2: AudioNode | null = null;
                     try {
                         const morph = await createMorphChain(ctx);
@@ -512,7 +516,9 @@ export function playAudioBlob(
                     } catch { }
                     if (!tail2) {
                         // 四路链搭不起来（IR 解码失败等）就退回单点卷积，别让通话没声
-                        const ir = await loadHrir(ctx, plan[plan.length - 1] || pickPlace());
+                        const last = plan[plan.length - 1];
+                        const lastPlace = typeof last === "number" ? placeOfAngle(last) : (last || pickPlace());
+                        const ir = await loadHrir(ctx, lastPlace);
                         if (ir && !settled) {
                             const chain = createBinauralChain(ctx, ir);
                             source.connect(chain.input);

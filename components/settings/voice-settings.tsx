@@ -5,13 +5,25 @@ import { Plus, Play, Pause, AlertCircle, RefreshCw, FileEdit, Trash2, X, Check, 
 import { SettingsContext } from "../phone-settings-app";
 import type { VoiceApiConfig } from "@/lib/settings-types";
 import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
-import { synthesizeSpeech } from "@/lib/tts-service";
+import { playAudioBlob, synthesizeSpeech } from "@/lib/tts-service";
+import { resetCallRoute, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { Toggle, Input } from "@/components/ui/form";
 import { isBinauralEnabled, setBinauralEnabled } from "@/lib/binaural";
 import { Alert } from "@/components/ui/feedback";
 
 const SUPPORTED_VOICE_PROVIDERS = new Set(["Minimax", "OpenAI", "FishAudio", "ElevenLabs"]);
+
+/** 角度 → 人话。KU100 约定：0 正前、90 左、180 后、270 右 */
+function angleLabel(a: number): string {
+    const n = ((Math.round(a / 5) * 5) % 360 + 360) % 360;
+    const table: Record<number, string> = {
+        0: "正前", 45: "左前", 90: "正左", 135: "左后",
+        180: "正后", 225: "右后", 270: "正右", 315: "右前", 360: "正前",
+    };
+    return table[n] ?? (n < 180 ? `偏左 ${n}°` : `偏右 ${360 - n}°`);
+}
+
 const MINIMAX_BASE_URL_OPTIONS = [
     { id: "cn", label: "国内版", baseUrl: "https://api.minimaxi.com/v1" },
     { id: "global", label: "海外版", baseUrl: "https://api.minimax.io/v1" },
@@ -262,6 +274,11 @@ export function VoiceSettings() {
     const [binauralOn, setBinauralOn] = useState(false);
     useEffect(() => { setBinauralOn(isBinauralEnabled()); }, []);
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const [previewingKey, setPreviewingKey] = useState<string | null>(null);
+    const previewAbortRef = useRef<(() => void) | null>(null);
+    // 任意角度试听：拖到多少度，就真的在多少度渲染（不是四个固定点）
+    const [previewAngle, setPreviewAngle] = useState(90);
+    const [previewNear, setPreviewNear] = useState(false);
 
     // Fetching states for Voices
     const [isFetching, setIsFetching] = useState<Record<string, boolean>>({});
@@ -628,6 +645,50 @@ export function VoiceSettings() {
         }
     };
 
+    // 方位试听：同一个音色、同一句话，只在方位/远近上不同，才能 A/B 比较。
+    // 注意不能复用 togglePreview——那边走 new Audio()，绕过了双耳卷积链。
+    const previewPlace = async (route: BinauralPlace[], near: CallNearHint, key: string, anglesIn?: number[] | null) => {
+        if (previewAbortRef.current) {
+            try { previewAbortRef.current(); } catch {}
+            previewAbortRef.current = null;
+            const same = previewingKey === key;
+            setPreviewingKey(null);
+            if (same) return;
+        }
+        const config = configs[0];
+        if (!config) return;
+        setPreviewingKey(key);
+        try {
+            const place = route[route.length - 1];
+            const angles = anglesIn && anglesIn.length ? anglesIn : null;
+            const line = route.length > 1
+                ? "我绕着你走一圈，从左边到右边，从身后到面前，你能听出我走到哪儿了吗？"
+                : angles
+                    ? "这样说话，你能听出我在你哪个方向吗？"
+                    : place === "behind"
+                        ? "我在你身后，这样说话，你听得清吗？"
+                        : place === "front"
+                            ? "我就在你面前，这样说话，你听得清吗？"
+                            : near === "near"
+                                ? "我凑到你耳边了，这样说话，你听得清吗？"
+                                : place === "left"
+                                    ? "我在你左边，这样说话，你听得清吗？"
+                                    : "我在你右边，这样说话，你听得清吗？";
+            const blob = await synthesizeSpeech(line, config);
+            if (!blob) throw new Error("当前语音配置未返回真实音频");
+            resetCallRoute();          // 不从上一次的位置滑过去，直接落到目标方位
+            const { promise, abort } = playAudioBlob(blob, { binaural: true, route, routeAngles: angles, near });
+            previewAbortRef.current = abort;
+            await promise;
+        } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            alert(`方位试听失败: ${msg}`);
+        } finally {
+            previewAbortRef.current = null;
+            setPreviewingKey(null);
+        }
+    };
+
     if (!isLoaded) return null;
 
     return (
@@ -649,6 +710,101 @@ export function VoiceSettings() {
                     onChange={(v) => { setBinauralOn(v); setBinauralEnabled(v); }}
                 />
             </div>
+
+            {binauralOn && configs.length > 0 && (
+                <div className="flex flex-col gap-2">
+                    <span className="menu-label font-medium">方位试听</span>
+                    <span className="menu-desc">
+                        用第一套语音配置念同一句话，分别在对应位置播放。戴耳机、别外放：
+                        「贴耳」比「左耳/右耳」再近一档（远耳压下去、低频更厚）；
+                        最后一颗按钮是连续绕一整圈，用来验证不是只有四个固定点。
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                        {([
+                            { key: "left", label: "左耳", place: "left", near: null },
+                            { key: "right", label: "右耳", place: "right", near: null },
+                            { key: "front", label: "正前方", place: "front", near: null },
+                            { key: "behind", label: "脑后", place: "behind", near: null },
+                            { key: "left-near", label: "左耳贴紧", place: "left", near: "near" },
+                            { key: "right-near", label: "右耳贴紧", place: "right", near: "near" },
+                        ] as { key: string; label: string; place: BinauralPlace; near: CallNearHint }[]).map((it) => (
+                            <button
+                                key={it.key}
+                                onClick={() => previewPlace([it.place], it.near, it.key)}
+                                className="ui-btn ui-btn-soft-action w-full"
+                                data-active={previewingKey === it.key}
+                            >
+                                {previewingKey === it.key ? <Pause size={14} /> : <Play size={14} />}
+                                {it.label}
+                            </button>
+                        ))}
+                    </div>
+                    <button
+                        onClick={() => previewPlace(["front", "right", "behind", "left", "front"], null, "circle")}
+                        className="ui-btn ui-btn-soft-action w-full"
+                        data-active={previewingKey === "circle"}
+                    >
+                        {previewingKey === "circle" ? <Pause size={14} /> : <Play size={14} />}
+                        绕一整圈（正前 → 右 → 后 → 左 → 正前）
+                    </button>
+
+                    <div className="flex flex-col gap-2 pt-1">
+                        <div className="flex items-center justify-between">
+                            <span className="menu-desc">任意角度：拖到你想到的位置，再点试听</span>
+                            <span className="menu-label font-mono tabular-nums">
+                                {previewAngle}° · {angleLabel(previewAngle)}
+                            </span>
+                        </div>
+                        <input
+                            type="range"
+                            min={0}
+                            max={355}
+                            step={5}
+                            value={previewAngle}
+                            onChange={(e) => setPreviewAngle(Number(e.target.value))}
+                            className="w-full"
+                            aria-label="试听角度"
+                        />
+                        <div className="grid grid-cols-3 gap-2">
+                            <button
+                                onClick={() => setPreviewAngle(90)}
+                                className="ui-btn ui-btn-ghost"
+                            >
+                                左 90°
+                            </button>
+                            <button
+                                onClick={() => setPreviewAngle(0)}
+                                className="ui-btn ui-btn-ghost"
+                            >
+                                前 0°
+                            </button>
+                            <button
+                                onClick={() => setPreviewAngle(270)}
+                                className="ui-btn ui-btn-ghost"
+                            >
+                                右 270°
+                            </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                            <button
+                                onClick={() => previewPlace([], previewNear ? "near" : null, `angle-${previewAngle}-${previewNear ? "near" : "flat"}`, [previewAngle])}
+                                className="ui-btn ui-btn-soft-action"
+                                data-active={previewingKey === `angle-${previewAngle}-${previewNear ? "near" : "flat"}`}
+                            >
+                                {previewingKey === `angle-${previewAngle}-${previewNear ? "near" : "flat"}` ? <Pause size={14} /> : <Play size={14} />}
+                                试听 {previewAngle}°
+                            </button>
+                            <button
+                                onClick={() => setPreviewNear((v) => !v)}
+                                className="ui-btn ui-btn-ghost"
+                                data-active={previewNear}
+                            >
+                                {previewNear ? "贴紧：开" : "贴紧：关"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {configs.length === 0 ? (
                 <div className="ui-empty">
