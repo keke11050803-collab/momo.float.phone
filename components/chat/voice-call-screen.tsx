@@ -15,7 +15,7 @@ import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { takeRouteTag, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
-import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
+import { isCallRecordingSupported } from "@/lib/stt-cloud";
 import { useHoldToTalk } from "./use-hold-to-talk";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
 import { BilingualTextBlock } from "./message-bubble";
@@ -113,9 +113,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // 没配 OpenAI 兼容识别时回落旧行为（安卓=文字输入）。
     const iosDeviceRef = useRef(isIOSDevice());
     const iosDevice = iosDeviceRef.current;
-    const holdToTalkRef = useRef(
-        !iosDeviceRef.current && isCallRecordingSupported() && resolveCloudSttConfig(session.contactId) !== null,
-    );
+    // 只要这台设备能录音就上「按住说话」：识别配置有就走用户的接口，
+    // 没有就落自家 ear /asr。否则安卓壳里根本没有发言按钮（只剩打字）。
+    const holdToTalkRef = useRef(!iosDeviceRef.current && isCallRecordingSupported());
     const holdToTalk = holdToTalkRef.current;
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;

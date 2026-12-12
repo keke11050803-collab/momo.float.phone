@@ -11,6 +11,7 @@ import {
     transcribeAudioBlob,
     type ActiveCallRecording,
 } from "@/lib/stt-cloud";
+import { transcribeVoiceBlob } from "@/lib/stt-remote";
 
 export type HoldToTalkRecState = "idle" | "recording" | "transcribing";
 
@@ -109,9 +110,12 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
         try {
             const blob = await recording.stop();
             if (!blob) { fail("没有录到声音"); return; }
+            // 有 OpenAI 兼容识别配置就走用户的；没配（或这台机器上压根没配过）
+            // 就落到自家 ear /asr —— 不然安卓壳里按住说话按钮直接不出现。
             const config = resolveCloudSttConfig(optionsRef.current.characterId, optionsRef.current.appId);
-            if (!config) { fail("未找到可用的语音识别配置"); return; }
-            const text = await transcribeAudioBlob(blob, config);
+            const text = config
+                ? await transcribeAudioBlob(blob, config)
+                : await transcribeVoiceBlob(blob);
             if (!mountedRef.current) return;
             setRecState("idle");
             if (!text.trim()) { fail("没有识别到内容"); return; }

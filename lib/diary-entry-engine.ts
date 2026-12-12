@@ -51,6 +51,10 @@ async function resolveDiaryEntryGeneration(
     .map(id => allRegexes.find(entry => entry.id === id))
     .filter(Boolean) as RegexConfig[];
 
+  // 只喂「本人」的旧日记：同一个角色的日记才是连续的心路，别的角色的日记
+  // 对它来说是偷看别人的隐私，既占上下文又容易把语气带偏。
+  const ownEntries = entries.filter(entry => entry.characterId === character.id);
+
   const userIdentity = resolveUserIdentity(character.id, "diary");
   const userName = userIdentity?.name ?? "用户";
   const memConfig = loadMemoryConfig();
@@ -75,7 +79,7 @@ async function resolveDiaryEntryGeneration(
     worldBookActivationContext: prepared.wbActivationContext,
     recentBlocks: prepared.recentBlocks,
     unifiedRecentItems: prepared.unifiedRecentItems,
-    diaryEntryContext: formatDiaryEntryContext(entries),
+    diaryEntryContext: formatDiaryEntryContext(ownEntries),
   });
 
   return { character, apiConfig, preset, regexes, messages, userName };

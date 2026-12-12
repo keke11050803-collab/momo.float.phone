@@ -24,6 +24,7 @@ import { createPortal } from "react-dom";
 
 import { loadCallOverlayColors, subscribeCallOverlayTheme } from "@/lib/call-overlay-theme";
 import { useCallKeyboardOffsetStyle } from "./use-call-keyboard-offset";
+import { useHoldToTalk } from "./use-hold-to-talk";
 
 type CallMiniWindowProps = {
     /** 小窗背景图（角色头像 / 通话背景），没有就用纯色底 */
@@ -284,6 +285,20 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
         setReplyText("");
     }, [onReply, replyText]);
 
+    // 小窗上的「按住说话」：之前这条快捷回复只能打字，通话里想说话还得先
+    // 点回全屏。转写走同一套（有配置用用户的接口，没有就自家 ear /asr）。
+    const hold = useHoldToTalk({
+        canStart: () => true,
+        onTranscript: (text) => {
+            const clean = text.trim();
+            if (!clean) return;
+            const accepted = onReply?.(clean);
+            if (accepted === false) return;
+            setShowReply(false);
+            setReplyText("");
+        },
+    });
+
     if (!mounted) return null;
 
     const node = (
@@ -441,7 +456,11 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
                     if (event.key === "Enter") { event.preventDefault(); submitReply(); }
                     if (event.key === "Escape") { event.preventDefault(); setShowReply(false); setReplyText(""); }
                 }}
-                placeholder="说点什么…"
+                placeholder={
+                    hold.recState === "recording" ? "松手就发出去…"
+                        : hold.recState === "transcribing" ? "识别中…"
+                            : hold.error || "说点什么…"
+                }
                 aria-label="快捷回复"
                 style={{
                     flex: 1,
@@ -454,6 +473,33 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
                     padding: "4px 2px",
                 }}
             />
+            <button
+                type="button"
+                {...hold.pressHandlers}
+                disabled={hold.recState === "transcribing"}
+                aria-label="按住说话"
+                title="按住说话"
+                style={{
+                    flexShrink: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: 30,
+                    height: 26,
+                    border: "none",
+                    borderRadius: 8,
+                    background: hold.recState === "recording" ? colors.accent : "rgba(128,128,128,0.28)",
+                    color: hold.recState === "recording" ? colors.sendText : colors.text,
+                    touchAction: "none",
+                    cursor: "pointer",
+                }}
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+            </button>
             <button
                 type="button"
                 onClick={submitReply}

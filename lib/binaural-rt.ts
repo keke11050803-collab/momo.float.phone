@@ -185,6 +185,27 @@ export function takeRouteTag(text: string): { text: string; route: BinauralPlace
 /** 上一句停在哪儿——下一句要从这里接着走，不能又归零重来 */
 let _lastPlace: BinauralPlace | null = null;
 
+/** 顺时针一圈：正面 0° → 右 270° → 脑后 180° → 左 90° */
+const ORBIT: BinauralPlace[] = ["front", "right", "behind", "left"];
+
+/**
+ * 没写 @位置 时，本句自己走一小段：从上一句停的地方接着走，
+ * 顺时针或逆时针跨 1~3 个点位。
+ * 以前这里回退成「单点」——每句都同一个位置，听上去就是死死粘在右边，
+ * 这也是「立体人声只有右边一种、不绕」的真正原因。
+ */
+function walkFrom(start: BinauralPlace): BinauralPlace[] {
+    const idx = Math.max(0, ORBIT.indexOf(start));
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const steps = 1 + Math.floor(Math.random() * 3);
+    const plan: BinauralPlace[] = [start];
+    for (let s = 1; s <= steps; s++) {
+        const next = ORBIT[(((idx + dir * s) % 4) + 4) % 4];
+        if (next !== plan[plan.length - 1]) plan.push(next);
+    }
+    return plan;
+}
+
 /**
  * 本句实际要走的路线：把「上一句的位置」接在当前路线前面，
  * 这样跨句也是滑过去的。返回的长度>=1。
@@ -192,9 +213,9 @@ let _lastPlace: BinauralPlace | null = null;
 export function planCallRoute(route: BinauralPlace[]): BinauralPlace[] {
     let plan = route.filter((p, i) => route[i - 1] !== p);
     if (plan.length === 0) {
-        // 没写标记：就在上一句停的位置继续说（老行为也是 55% 原地）。
-        // 只有从没开过口时才随机挑一侧——这比每句都随机抽一个点更像人。
-        plan = [_lastPlace ?? pickPlace()];
+        // 没写标记：自动走一段。从上一句停的位置继续沿头绕 1~3 个点位，
+        // 整场对话听下来人是持续在你身边转的，不会再钉在一只耳朵上。
+        plan = walkFrom(_lastPlace ?? pickPlace());
     }
     // 接上上一句的位置：跨句也是滑过去的，不会“新句子又从头开始”
     if (_lastPlace && plan[0] !== _lastPlace) plan = [_lastPlace, ...plan];
