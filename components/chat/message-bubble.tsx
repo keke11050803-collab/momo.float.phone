@@ -2605,12 +2605,21 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const objectUrlRef = useRef<string | null>(null);
     const mountedRef = useRef(true);
-    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            try { stopLocalRef.current?.(); } catch { /* ignore */ }
+            stopLocalRef.current = null;
+        };
+    }, []);
     const text = msg.mediaData?.label || "语音消息";
     const bilingual = splitBilingualText(text);
     const speechText = bilingual?.original || text;
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
     const needsResynthesis = msg.role !== "user" && synthesizedFromText !== speechText;
+    // 本地双耳播放的停止句柄：Web Audio 没有 <audio> 元素可掐，靠它来停
+    const stopLocalRef = useRef<(() => void) | null>(null);
     const duration = msg.mediaData?.voiceDuration || Math.max(2, Math.ceil(speechText.length / 4));
     // 角色在 [语音条@左耳贴近:…] 里指定的位置；没写就是空数组，服务端自己随机走位
     const binauralTags = parsePlaces(msg.mediaData?.binauralPlace);
@@ -2643,6 +2652,39 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
             playSrc(src, stored);
             return;
         }
+        // 先走本地双耳：Web Audio 直接卷积，和通话里是同一套 HRIR，不依赖服务端。
+        // 服务端渲染要跨境 POST 一整段语音，常常超时后回落成普通立体声——
+        // 这就是「语音条听不出效果、只有通话有」的由来。
+        try {
+            const res = await fetch(src);
+            if (res.ok) {
+                const blob = await res.blob();
+                if (blob.size >= 512) {
+                    const { playAudioBlob } = await import("@/lib/tts-service");
+                    const placeOf: Record<string, "left" | "right" | "behind" | "front"> = {
+                        左耳: "left", 右耳: "right", 脑后: "behind", 面前: "front",
+                    };
+                    const route = binauralTags
+                        .map(tag => placeOf[tag])
+                        .filter((pl): pl is "left" | "right" | "behind" | "front" => Boolean(pl));
+                    const near = binauralTags.includes("贴近") ? ("near" as const)
+                        : binauralTags.includes("退开") ? ("far" as const) : null;
+                    if (stored) { try { URL.revokeObjectURL(src); } catch { /* ignore */ } }
+                    setSynthesizing(false);
+                    setPlaying(true);
+                    const local = playAudioBlob(blob, { binaural: true, route, near });
+                    stopLocalRef.current = local.abort;
+                    void local.promise.then(() => {
+                        if (!mountedRef.current) return;
+                        stopLocalRef.current = null;
+                        setPlaying(false);
+                    });
+                    return;
+                }
+            }
+        } catch {
+            // 本地链路起不来（iOS 静音拨键会掐掉 Web Audio 等）就走回原来的服务端渲染
+        }
         setSynthesizing(true);
         let rendered: string | null = null;
         try {
@@ -2667,6 +2709,13 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     // 合成结果已在任务内落库，之后任何时候点都是直接播放，不再消耗额度。
     const handlePlay = async () => {
         if (synthesizing) return;
+        if (playing && stopLocalRef.current) {
+            const stop = stopLocalRef.current;
+            stopLocalRef.current = null;
+            try { stop(); } catch { /* ignore */ }
+            setPlaying(false);
+            return;
+        }
         if (playing && audioRef.current) {
             const active = audioRef.current;
             audioRef.current = null;

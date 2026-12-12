@@ -2154,6 +2154,16 @@ export async function buildChatPromptMessages(
                 "只写角色真正说出口的话，像真人发微信一样自然。",
             ].join("\n"),
         });
+    } else if (resolvedAppId === "chat" && !promptProfile && character.actionDescription === true) {
+        // 只「不禁止」是没用的：模型默认仍按微信体只写台词，开关开了也看不出变化。
+        // 这里正面要求它写，并要求单独成行，界面才能拆成旁白条。
+        llmMessages.push({
+            role: "system",
+            content: [
+                "本轮允许动作描写：需要交代动作、神态或表情时，单独另起一行、整行用一对括号写，例如「（她把杯子推到你面前，笑了一下）」。",
+                "动作不要和台词挤在同一行，也不要用星号；不必每句都写，隔几句补一笔就够，别写成小说。",
+            ].join("\n"),
+        });
     }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({

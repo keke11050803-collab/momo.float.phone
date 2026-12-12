@@ -294,14 +294,37 @@ export type MorphChain = {
     dispose: () => void;
 };
 
+/**
+ * 每个位置离你多远，就给多大电平、压多少高频。
+ * 四组 IR 导出时被归一成「同样响」，前后和距离感被抹平了，只剩左右——
+ * 这就是「只能从左滑到右、没有远近」的根因。这里按真实距离（0.25/0.31/0.42m）
+ * 分别给增益和低通，前面听着远一点、闷一点，耳朵边上最近最亮。
+ */
+const PLACE_GAIN: Record<BinauralPlace, number> = { left: 1, right: 1, behind: 0.84, front: 0.62 };
+const PLACE_TONE: Record<BinauralPlace, number> = { left: 20000, right: 20000, behind: 9000, front: 5200 };
+/** 留出 headroom，给后面的限幅器留余量，避免四路叠加过载（炸麦） */
+const MASTER_BASE = 0.9;
+
 /** 四组 IR 一次性铺好，每句只改增益——不需要重新解码或重建节点 */
 export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | null> {
     const irs = await Promise.all(ALL_PLACES.map((p) => loadHrir(ctx, p)));
     if (irs.some((ir) => !ir)) return null;
     const mono = ctx.createChannelMerger(1);
     const master = ctx.createGain();
+    // 远近的「音色」：越远高频越少（空气吸收 + 房间吸收）
+    const distanceFilter = ctx.createBiquadFilter();
+    distanceFilter.type = "lowpass";
+    distanceFilter.frequency.value = 20000;
+    distanceFilter.Q.value = 0.707;
+    // 限幅：四路卷积叠加 + 用户音量很容易冲过 0dB，过载就是听感上的「炸麦」
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -6;
+    limiter.knee.value = 3;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.2;
     const gains = new Map<BinauralPlace, GainNode>();
-    const nodes: AudioNode[] = [mono, master];
+    const nodes: AudioNode[] = [mono, master, distanceFilter, limiter];
     ALL_PLACES.forEach((place, i) => {
         const ir = irs[i] as Ir;
         const cl = ctx.createConvolver();
@@ -311,21 +334,29 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
         cr.normalize = false;
         cr.buffer = ir.r;
         const merge = ctx.createChannelMerger(2);
+        // 这一路自己的「距离音色」：越远越闷，前后不再是同一个响度
+        const tone = ctx.createBiquadFilter();
+        tone.type = "lowpass";
+        tone.frequency.value = PLACE_TONE[place];
+        tone.Q.value = 0.707;
         const g = ctx.createGain();
         g.gain.value = 0;
         mono.connect(cl);
         mono.connect(cr);
         cl.connect(merge, 0, 0);
         cr.connect(merge, 0, 1);
-        merge.connect(g);
+        merge.connect(tone);
+        tone.connect(g);
         g.connect(master);
         gains.set(place, g);
-        nodes.push(cl, cr, merge, g);
+        nodes.push(cl, cr, merge, tone, g);
     });
-    master.gain.value = 1;
+    master.gain.value = MASTER_BASE;
+    master.connect(distanceFilter);
+    distanceFilter.connect(limiter);
     return {
         input: mono,
-        output: master,
+        output: limiter,
         dispose: () => { for (const n of nodes) { try { n.disconnect(); } catch {} } },
         schedule: (plan, near, when, dur) => {
             if (!plan.length) return;
@@ -333,7 +364,7 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
             // 起点先归零，避免上一句残留的增益叠上去
             for (const [, g] of gains) g.gain.setValueAtTime(0, now);
             const head = gains.get(plan[0]);
-            if (head) head.gain.setValueAtTime(1, now);
+            if (head) head.gain.setValueAtTime(PLACE_GAIN[plan[0]], now);
             for (const seg of routeSegments(plan, dur)) {
                 const a = gains.get(seg.from);
                 const b = gains.get(seg.to);
@@ -347,17 +378,21 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
                     // smoothstep 让声音在每个位置上停稳再走，听感才是人真的绕过去。
                     const e = x * x * (3 - 2 * x);
                     const t = now + seg.t0 + span * x;
-                    a.gain.linearRampToValueAtTime(Math.cos(e * Math.PI / 2), t);
-                    b.gain.linearRampToValueAtTime(Math.sin(e * Math.PI / 2), t);
+                    // 目标电平按目标位置自己的距离算，走过去的同时也在靠近/远离
+                    a.gain.linearRampToValueAtTime(PLACE_GAIN[seg.from] * Math.cos(e * Math.PI / 2), t);
+                    b.gain.linearRampToValueAtTime(PLACE_GAIN[seg.to] * Math.sin(e * Math.PI / 2), t);
                 }
             }
-            // 远近：只动总增益，四路 IR 本身能量相同
-            if (near) {
-                const target = near === "near" ? 1.12 : 0.45;
-                master.gain.setValueAtTime(1, now);
-                master.gain.linearRampToValueAtTime(target, now + Math.min(1.2, Math.max(0.35, dur * 0.35)));
-            } else {
-                master.gain.setValueAtTime(1, now);
+            // 远近：电平 + 高频一起收，才像「真的退远了」；只改音量会像拧旋钮
+            const span = Math.min(1.2, Math.max(0.35, dur * 0.35));
+            master.gain.setValueAtTime(MASTER_BASE, now);
+            distanceFilter.frequency.setValueAtTime(20000, now);
+            if (near === "near") {
+                master.gain.linearRampToValueAtTime(MASTER_BASE * 1.12, now + span);
+                distanceFilter.frequency.linearRampToValueAtTime(18000, now + span);
+            } else if (near === "far") {
+                master.gain.linearRampToValueAtTime(MASTER_BASE * 0.48, now + span);
+                distanceFilter.frequency.linearRampToValueAtTime(3200, now + span);
             }
         },
     };

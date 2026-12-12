@@ -68,16 +68,40 @@ export type ActiveCallRecording = {
 export async function startCallRecording(): Promise<ActiveCallRecording> {
     if (!isCallRecordingSupported()) throw new Error("当前环境不支持录音");
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
-        throw new Error("麦克风权限被拒绝或不可用");
-    });
+    let stream: MediaStream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+        // 保留真实错误名：NotAllowedError 是被拒/后台被禁，NotReadableError 是被别的
+        // App 占用，NotFoundError 是根本没设备。统一写成「权限被拒绝」会一直误判方向。
+        const name = (error as { name?: string } | null)?.name || "";
+        console.error("[stt] getUserMedia failed", name, (error as Error | null)?.message);
+        const reason = name === "NotAllowedError"
+            ? "被系统或网页拒绝（设置里已允许的话，把 App 切到前台再试：悬浮/后台时安卓不允许开麦）"
+            : name === "NotReadableError" || name === "TrackStartError"
+                ? "正被别的应用占用（录音、通话、录屏类），关掉它们再试"
+                : name === "NotFoundError" || name === "DevicesNotFoundError"
+                    ? "没找到可用的麦克风"
+                    : name === "SecurityError"
+                        ? "页面不是安全环境，不放行麦克风"
+                        : "录音设备启动失败";
+        throw new Error(`麦克风不可用：${reason}${name ? `（${name}）` : ""}`);
+    }
 
     // 优先 opus：体积小、转写接口普遍支持
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
         .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } });
-    const recorder = mime
-        ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
-        : new MediaRecorder(stream);
+    let recorder: MediaRecorder;
+    try {
+        recorder = mime
+            ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
+            : new MediaRecorder(stream);
+    } catch (error) {
+        const name = (error as { name?: string } | null)?.name || "";
+        console.error("[stt] MediaRecorder failed", name, (error as Error | null)?.message);
+        try { stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
+        throw new Error(`录音器启动失败（${name || "未知错误"}）`);
+    }
 
     const chunks: Blob[] = [];
     let finished = false;
