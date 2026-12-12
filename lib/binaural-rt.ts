@@ -167,7 +167,8 @@ export type CallNearHint = "near" | "far" | null;
  */
 export function takeRouteTag(text: string): { text: string; route: BinauralPlace[]; near: CallNearHint } {
     const m = text.match(ROUTE_TAG_RE);
-    if (!m) return { text, route: [], near: null };
+    // 没写标记不代表角色不想控制方向：退一步从台词里的动作词读方位。
+    if (!m) return { text, route: inferRouteFromText(text), near: null };
     const route: BinauralPlace[] = [];
     let near: CallNearHint = null;
     for (const tok of m[1].match(TOKEN_RE) || []) {
@@ -180,6 +181,32 @@ export function takeRouteTag(text: string): { text: string; route: BinauralPlace
     }
     const cleaned = (text.slice(0, m.index) + text.slice((m.index || 0) + m[0].length)).replace(/[ \t]{2,}/g, " ").trim();
     return { text: cleaned, route, near };
+}
+
+/**
+ * 角色不一定写 @位置（老预设里那一条还只是「可选」），所以再从台词本身的
+ * 动作词里读一遍方位：「我凑到你左耳边」「绕到你身后」「退到你面前」——
+ * 只要话里真的有动作+方位，声音就真的换到那边。这是角色最自然的控制方式。
+ * 只认「凑/贴/绕/走/移/转/到/在……的+方位」，不认光秃秃的「左边」
+ * （「左边有点疼」这种不该把声音拽走）。
+ */
+const MOVE_TO_PLACE_RE = new RegExp(
+    `(?:凑|贴|靠|绕|走|移|挪|转|滑|退|站|坐|蹲|趴|凑近|贴近)(?:近|到|向|过|回|了|来|去|在)*` +
+    `(?:你|您)?的?(左耳|左边|左侧|右耳|右边|右侧|身后|背后|脑后|面前|跟前)`,
+);
+
+export function inferRouteFromText(text: string): BinauralPlace[] {
+    const route: BinauralPlace[] = [];
+    for (const m of text.matchAll(new RegExp(MOVE_TO_PLACE_RE.source, "g"))) {
+        const w = m[1];
+        const place: BinauralPlace = w.includes("左") ? "left"
+            : w.includes("右") ? "right"
+            : (w === "身后" || w === "背后" || w === "脑后") ? "behind"
+            : "front";
+        if (route[route.length - 1] !== place) route.push(place);
+        if (route.length >= 3) break;
+    }
+    return route;
 }
 
 /** 上一句停在哪儿——下一句要从这里接着走，不能又归零重来 */
