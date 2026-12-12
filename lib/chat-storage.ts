@@ -271,6 +271,9 @@ export type ChatMessage = {
         callStartMarker?: boolean; // 手动标的「通话开头」（右键菜单，救急用）
         callEndMarker?: boolean;   // 手动标的「通话结尾」
         voiceDuration?: number;   // 语音条时长（秒）
+        /** 语音条声像位置：[语音条@左耳:内容] 里写的那个词。空 = 随机走位。 */
+        binauralPlace?: string;
+        voiceHint?: string;       // 语音条隐藏上下文（只有喘息/没词句时给模型看，界面不显示）
         synthesizedFromText?: string; // 语音条当前音频对应的合成文本
         memoryContent?: string;   // 记忆写入内容
         memoryReason?: string;    // 记忆写入原因
@@ -299,6 +302,10 @@ export type ChatMessage = {
         imageGenerationUsedReference?: boolean;
         imageGenerationStatus?: "pending" | "failed" | "generated";
         imageGenerationError?: string;
+        /** 这张图是**真实截屏**（悬浮球 / 查岗 / 测试截屏），不是 AI 生的。
+         *  有 label 的图片消息默认会带「重新生成」按钮（按 label 当提示词重生一张 AI 图），
+         *  对真实截屏是毁图操作：点一下就把他自己的屏幕换成模型想象出来的画面。 */
+        screenshotShot?: boolean;
         mediaCompressedAt?: string;
         mediaCleanedAt?: string;
         readingBookTitle?: string; // 阅读讨论所属书名，用于 prompt 短期记忆边界

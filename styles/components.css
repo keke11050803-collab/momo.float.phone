@@ -1189,6 +1189,8 @@
   align-items: center;
   padding: 1px 14px;
   min-height: var(--page-header-content-height, 42px);
+  /* 右栏是绝对定位的锚点（见 .page-header-right） */
+  position: relative;
 }
 
 .page-back-btn {
@@ -1224,6 +1226,15 @@
   align-items: center;
   min-width: 40px;
   width: max-content;
+  /* 原先右栏被 40px 栅格列限死，宽按钮（「新增语音方案」「导入预设 + 新建预设」）
+     会从列里向右溢出，被 .page-shell 的 overflow:hidden 裁在屏幕外（语音 API 页就是这样）。
+     改成贴右绝对定位：多宽都从右往左完整铺开，而标题仍在 40 / 1fr / 40 里保持居中。
+     max-width 兜底：极端情况宁可压住左侧留白，也不越过右边缘。 */
+  position: absolute;
+  right: 14px;
+  top: 0;
+  bottom: 0;
+  max-width: calc(100% - 28px);
 }
 
 .page-body {

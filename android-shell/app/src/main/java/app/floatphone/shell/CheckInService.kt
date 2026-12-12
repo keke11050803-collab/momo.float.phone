@@ -989,7 +989,22 @@ class CheckInService : Service() {
             // 还是「图没处理成功」，而不是笼统一句「点了没反应」。
             lastTargetReason = payload.optString("reason", "")
         }
-        ShellBus.dispatchOverlayEvent("checkIn", payload)
+        ShellBus.dispatchOverlayEvent(
+            "checkIn",
+            // 用户主动截屏这张图可能几百 KB 到好几 MB（base64 再涨三成），把它
+            // 塞进 evaluateJavascript 的字符串字面量里，很容易超过 WebView 的
+            // 投递上限而**静默失败**——用户看到的就是「点了发给它，聊天里没消息」。
+            // 图已经在 pendingUserShot 里存好了，这里只派一个轻量信号，网页
+            // 收到后自己调 consumePendingUserShot() 取图。
+            if (captureSource == SOURCE_USER && payload.optBoolean("accepted")) {
+                JSONObject()
+                    .put("characterId", characterId)
+                    .put("accepted", true)
+                    .put("userShot", true)
+            } else {
+                payload
+            },
+        )
         discardPending()
         hideWindow()
     }

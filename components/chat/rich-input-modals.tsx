@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { CallSttWarningDialog, hideCallSttWarningPermanently, isCallSttWarningHidden } from "./call-stt-warning-dialog";
 import { createSTTSession, isBrowserSpeechRecognitionSupported } from "@/lib/stt-service";
-import { transcribeVoiceBlob } from "@/lib/stt-remote";
+import { transcribeVoiceMessage } from "@/lib/stt-remote";
 
 // ── Photo Input Modal ─────────────────────────────
 
@@ -374,7 +374,7 @@ export function SystemInstructionModal({ onSend, onClose }: SystemInstructionMod
 
 interface VoiceRecordModalProps {
     characterId: string;
-    onSend: (text: string, audioDataUrl?: string) => void;
+    onSend: (text: string, audioDataUrl?: string, voiceHint?: string) => void;
     onClose: () => void;
 }
 
@@ -386,6 +386,8 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
     const [inputMode, setInputMode] = useState<"voice" | "text">("voice");
     const [interim, setInterim] = useState("");
     const [finalText, setFinalText] = useState("");
+    // 只给模型看的隐藏描述（“只有喘息声”之类），界面上永远不显示
+    const [voiceHint, setVoiceHint] = useState("");
     const [manualText, setManualText] = useState("");
     const [audioDataUrl, setAudioDataUrl] = useState<string | null>(null);
     const [showSttWarning, setShowSttWarning] = useState(false);
@@ -443,10 +445,11 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
         setState("processing");
         setInterim("识别中...");
         try {
-            const text = await transcribeVoiceBlob(blob);
+            const msg = await transcribeVoiceMessage(blob);
             if (!aliveRef.current) return;
-            if (text) {
-                setFinalText(text);
+            setVoiceHint(msg.hint);
+            if (msg.label || msg.hint) {
+                setFinalText(msg.label);
                 setState("done");
                 setInterim("");
             } else {
@@ -480,6 +483,7 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
     const startRecording = useCallback(async () => {
         setInterim("");
         setFinalText("");
+        setVoiceHint("");
         setAudioDataUrl(null);
         setState("idle");
         chunksRef.current = [];
@@ -570,7 +574,8 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
             handleRecorded(blob);
         };
         recorder.start();
-        maxTimerRef.current = window.setTimeout(() => { stopRecorder(); }, 60_000);
+        // 3 分钟上限；再长请分段发
+        maxTimerRef.current = window.setTimeout(() => { stopRecorder(); }, 180_000);
 
         sttRef.current = stt;
         setState("recording");
@@ -611,6 +616,7 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
         setState("idle");
         setInterim("");
         setFinalText("");
+        setVoiceHint("");
         setAudioDataUrl(null);
     }, [clearMaxTimer, releaseStream]);
 
@@ -632,12 +638,13 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
             setState("idle");
             setInterim("");
             setFinalText("");
+            setVoiceHint("");
             setAudioDataUrl(null);
             setInputMode("voice");
         }
     };
 
-    const canSend = inputMode === "text" ? !!manualText.trim() : state === "done" && !!finalText.trim();
+    const canSend = inputMode === "text" ? !!manualText.trim() : state === "done" && (!!finalText.trim() || !!voiceHint);
 
     return (
         <div className="modal-overlay" onClick={onClose}>
@@ -688,7 +695,7 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
                             )}
                             {state === "done" && (
                                 <>
-                                    <div className="ts-14 text-[var(--c-text)] text-center px-4 leading-relaxed">{finalText}</div>
+                                    <div className="ts-14 text-[var(--c-text)] text-center px-4 leading-relaxed">{finalText || "已录好一段语音"}</div>
                                     <button type="button" onClick={resetRecording} className="ts-12 text-[var(--c-icon)] underline underline-offset-2">重录</button>
                                 </>
                             )}
@@ -709,7 +716,7 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
                         onClick={() => {
                             if (!canSend) return;
                             if (inputMode === "text") onSend(manualText.trim());
-                            else onSend(finalText.trim(), audioDataUrl || undefined);
+                            else onSend(finalText.trim(), audioDataUrl || undefined, voiceHint || undefined);
                         }}
                         disabled={!canSend}
                         className="ui-btn ui-btn-success flex-1"

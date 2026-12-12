@@ -10,7 +10,9 @@
 const ENDPOINT = "https://050803.best/k-d187249d51a1c8eae7dfe3f3216687b7/ear/binaural";
 // 与留言机收件箱分开的一把钥匙：网页里必然可见，泄露也碰不到录音
 const ACCESS_KEY = "2f438bb630a7cd1af179fa604962df1d";
-const TIMEOUT_MS = 20000;
+// 首次渲染要等，但绝不能让用户干等：跨境链路晚高峰实测会到十几秒，
+// 超时就直接放原音（下次再试，服务端有 sha256 缓存）。
+const TIMEOUT_MS = 12000;
 const MAX_CACHE = 6;
 
 export const BINAURAL_FLAG = "ai_phone_binaural_v1";
@@ -62,11 +64,80 @@ async function digest(buf: ArrayBuffer): Promise<string> {
     }
 }
 
+/** 声像标签。前四个是方位，后两个是远近，可以同时给（左耳 + 贴近）。 */
+export type BinauralTag = "左耳" | "右耳" | "脑后" | "面前" | "贴近" | "退开";
+
+const PLACE_TAGS: BinauralTag[] = ["左耳", "右耳", "脑后", "面前"];
+
+/** 一个词提到的方位（左/右/后/前，含英文别名），认不出返回 null */
+function placeOf(w: string): BinauralTag | null {
+    if (/左|left/i.test(w)) return "左耳";
+    if (/右|right/i.test(w)) return "右耳";
+    if (/后|背|behind/i.test(w)) return "脑后";
+    if (/前|正|face|front/i.test(w)) return "面前";
+    return null;
+}
+
+// 「左耳→右耳」「从左耳慢慢绕到右耳」：一条语音从 A 走到 B（可以多段：A→B→C→D）。
+// 写成路线而不是瞬间切过去——用户要的正是「左到右有过程」。
+const MOVE_SPLIT = /→|->|—>|＞|>|绕到|滑到|移到|转到|走到|到/;
+
+/**
+ * 把角色写的那个词拆成服务端认识的 tag 数组。
+ * “左耳贴近” → ["左耳", "贴近"]；“身后” → ["脑后"]；
+ * “左耳→脑后→右耳” → ["左耳", "脑后", "右耳"]（顺序就是路线）；认不出就返空（=随机）。
+ */
+export function parsePlaces(word: string | undefined | null): BinauralTag[] {
+    if (!word) return [];
+    const w = word.trim();
+    if (!w) return [];
+    const parts = w.replace(/^从/, "").split(MOVE_SPLIT);
+    if (parts.length > 1) {
+        const seq: BinauralTag[] = [];
+        for (const p of parts) {
+            const place = placeOf(p);
+            if (place) seq.push(place);
+            if (/贴|近|close|near/i.test(p)) seq.push("贴近");
+            else if (/退|远|远点|far|away/i.test(p)) seq.push("退开");
+        }
+        if (seq.filter((t) => PLACE_TAGS.includes(t)).length >= 2) return seq;
+    }
+    const tags: BinauralTag[] = [];
+    // 先看远近，再把剩下的当方位，两样可以同时命中
+    if (/贴|近|close|near/i.test(w)) tags.push("贴近");
+    else if (/退|远|远点|far|away/i.test(w)) tags.push("退开");
+    const p = placeOf(w);
+    if (p) tags.push(p);
+    return tags;
+}
+
+/** 标签 → 服务端的 cues。
+ *  多个方位 = 一条路线（t/ f 都是「到那一刻走到那儿」）；f 是占整段语音的比例，
+ *  客户端不知道时长也能均分；最后一个用 t:-1 表示「这一段结束时就到那儿」。
+ *  贴近/退开 跟它前面那个方位同时到达，所以绕圈和远近可以叠着走。 */
+function cuesOf(tags: BinauralTag[]): Record<string, unknown>[] {
+    const places = tags.filter((t) => PLACE_TAGS.includes(t));
+    if (places.length < 2) return tags.map((tag) => ({ t: 0, tag }));
+    const last = places.length - 1;
+    const out: Record<string, unknown>[] = [];
+    let i = 0;
+    for (const tag of tags) {
+        const isPlace = PLACE_TAGS.includes(tag);
+        if (isPlace) i += 1;
+        const at = isPlace ? i - 1 : Math.max(0, i - 1);
+        out.push(at === last ? { t: -1, tag } : { f: Number((at / last).toFixed(4)), tag });
+    }
+    return out;
+}
+
 /** 交给服务端渲染，成功返回可播的 object URL；任何异常都返回 null 让调用方回退原音频。 */
-export async function binauralizeBlob(blob: Blob): Promise<string | null> {
+export async function binauralizeBlob(blob: Blob, tags?: BinauralTag[]): Promise<string | null> {
     if (!blob || blob.size < 512) return null;
     const buf = await blob.arrayBuffer();
-    const key = await digest(buf);
+    const hash = await digest(buf);
+    // 位置要进缓存键：同一段音频在左耳和脑后是两个不同结果，混用会串味
+    const tagKey = tags && tags.length ? tags.join("+") : "auto";
+    const key = hash ? `${hash}:${tagKey}` : "";
     if (key) {
         const hit = _urls.get(key);
         if (hit) return hit;
@@ -77,8 +148,11 @@ export async function binauralizeBlob(blob: Blob): Promise<string | null> {
 
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => { ctrl.abort(); }, TIMEOUT_MS) : null;
+    // 写了位置就固定在那儿；没写（随机）不传 cues，服务端自己走位
+    const cues = tags && tags.length ? encodeURIComponent(JSON.stringify(cuesOf(tags))) : "";
+    const url = `${ENDPOINT}?key=${ACCESS_KEY}${cues ? `&cues=${cues}` : ""}`;
     try {
-        const res = await fetch(`${ENDPOINT}?key=${ACCESS_KEY}`, {
+        const res = await fetch(url, {
             method: "POST",
             body: form,
             signal: ctrl ? ctrl.signal : undefined,
@@ -99,12 +173,12 @@ export async function binauralizeBlob(blob: Blob): Promise<string | null> {
 }
 
 /** src 可以是 data: / blob: / https: —— 先取成 blob 再送渲染 */
-export async function binauralizeSource(src: string): Promise<string | null> {
+export async function binauralizeSource(src: string, tags?: BinauralTag[]): Promise<string | null> {
     if (!src) return null;
     try {
         const res = await fetch(src);
         if (!res.ok) return null;
-        return await binauralizeBlob(await res.blob());
+        return await binauralizeBlob(await res.blob(), tags);
     } catch {
         return null;
     }

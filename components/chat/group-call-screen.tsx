@@ -11,6 +11,8 @@ import { persistCallAudio } from "@/lib/call-audio-storage";
 import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
+import { isBinauralEnabled } from "@/lib/binaural";
+import { takeRouteTag, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
 import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
 import { useHoldToTalk } from "./use-hold-to-talk";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
@@ -82,7 +84,13 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     const holdToTalk = holdToTalkRef.current;
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
-    const playCallAudio = iosDevice ? playAudioBlob : playAudioBlobViaMediaElement;
+    const playCallAudio = useCallback(
+        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint) => {
+            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near });
+            return iosDevice ? playAudioBlob(blob) : playAudioBlobViaMediaElement(blob);
+        },
+        [iosDevice],
+    );
     const keyboardOffsetStyle = useCallKeyboardOffsetStyle();
     const [callState, setCallState] = useState<CallState>("CONNECTING");
     const hasConnectedRef = useRef(false);
@@ -273,7 +281,9 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                     getLatestCharacterStateValues(r.characterId),
                 );
                 const textParts = parts.filter(p => !p.mediaType && p.content.trim());
-                const displayText = textParts.map(p => p.content).join("\n");
+                // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
+                const routeTag = takeRouteTag(textParts.map(p => p.content).join("\n"));
+                const displayText = routeTag.text;
                 const speechText = stripBilingualForSpeech(displayText);
 
                 if (!displayText && !(statusPanel || innerMonologue)) continue;
@@ -326,7 +336,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                                     mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                                 });
                             });
-                            const { promise, abort } = playCallAudio(audioBlob);
+                            const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near);
                             audioAbortRef.current = abort;
                             await promise;
                             audioAbortRef.current = null;

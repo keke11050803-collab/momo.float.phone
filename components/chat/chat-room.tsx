@@ -3332,7 +3332,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 return m.mediaData?.label ? `发了一张照片: ${m.mediaData.label}` : "发了一张照片";
             }
             if (m.mediaType === "location") return `分享了位置: ${m.mediaData?.label || ""}`.trim();
-            if (m.mediaType === "audio") return `发了一条语音: ${m.mediaData?.label || ""}`.trim();
+            if (m.mediaType === "audio") return m.mediaData?.label ? `发了一条语音: ${m.mediaData.label}` : "发了一条语音";
             if (m.mediaType === "music_share") return `分享了音乐: ${m.mediaData?.musicTitle || ""}`.trim();
             if (m.mediaType === "xiaohongshu_note_share") return `分享了一条小红书帖子: ${m.mediaData?.xiaohongshuTitle || ""}`.trim();
             if (m.mediaType === "app_card") return `分享了${m.mediaData?.appName || "APP"}卡片: ${m.mediaData?.appCardTitle || m.mediaData?.appCardSummary || ""}`.trim();
@@ -7497,9 +7497,9 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             {richModal === "voice_msg" && (
                 <VoiceRecordModal
                     characterId={session.contactId}
-                    onSend={(text, audioDataUrl) => {
+                    onSend={(text, audioDataUrl, voiceHint) => {
                         setRichModal(null);
-                        sendRichMessage("audio", { label: text }, "", audioDataUrl);
+                        sendRichMessage("audio", { label: text, ...(voiceHint ? { voiceHint } : {}) }, "", audioDataUrl);
                     }}
                     onClose={() => setRichModal(null)}
                 />

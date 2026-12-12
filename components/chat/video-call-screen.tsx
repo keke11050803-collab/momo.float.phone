@@ -13,6 +13,8 @@ import { persistCallAudio, releaseCallAudioRef } from "@/lib/call-audio-storage"
 import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
 import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
+import { isBinauralEnabled } from "@/lib/binaural";
+import { takeRouteTag, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
 import { isCallRecordingSupported, resolveCloudSttConfig } from "@/lib/stt-cloud";
 import { useHoldToTalk } from "./use-hold-to-talk";
 import { suspendKeepAliveForCall, resumeKeepAliveAfterCall } from "@/lib/use-weixin-bridge";
@@ -88,7 +90,13 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     const holdToTalk = holdToTalkRef.current;
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
-    const playCallAudio = iosDevice ? playAudioBlob : playAudioBlobViaMediaElement;
+    const playCallAudio = useCallback(
+        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint) => {
+            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near });
+            return iosDevice ? playAudioBlob(blob) : playAudioBlobViaMediaElement(blob);
+        },
+        [iosDevice],
+    );
     const keyboardOffsetStyle = useCallKeyboardOffsetStyle();
     const [callState, setCallState] = useState<CallState>("CONNECTING");
     const hasConnectedRef = useRef(false);
@@ -515,7 +523,9 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             if (stateRef.current === "ENDED") return;
 
             const { cleanParts, messageIds, speechMessageIds } = processAIResponse(aiResponseText);
-            const displayText = cleanParts.join("\n");
+            // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
+            const routeTag = takeRouteTag(cleanParts.join("\n"));
+            const displayText = routeTag.text;
             const speechText = stripBilingualForSpeech(displayText);
 
             if (!displayText) {
@@ -558,7 +568,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                                 mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                             });
                         });
-                        const { promise, abort } = playCallAudio(audioBlob);
+                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near);
                         audioAbortRef.current = abort;
                         await promise;
                         audioAbortRef.current = null;
@@ -724,7 +734,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
     /** 重听一句。优先放缓存，没有就现场合成。 */
     const handleReplaySubtitle = useCallback(async (sub: SubtitleEntry) => {
-        const text = (sub.speechText || sub.text).trim();
+        const { text: spokenText, route: replayRoute, near: replayNear } = takeRouteTag((sub.speechText || sub.text).trim());
+        const text = spokenText;
         if (!text) return;
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
         const cached = audioCacheRef.current.get(sub.id);
@@ -738,7 +749,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 if (blob) cacheAudio(sub.id, blob);
             }
             if (!blob) return;
-            const { promise, abort } = playCallAudio(blob);
+            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear);
             audioAbortRef.current = abort;
             await promise;
             audioAbortRef.current = null;

@@ -32,6 +32,7 @@ import {
 import { cancelNativeCheckIn, consumePendingUserShot, consumePendingFocusPassCheckIn, hasCheckInBridge, readCheckInAppState, readCheckInCapabilities, requestCheckIn, scheduleNativeCheckIn } from "./checkin";
 import { resolveCheckInGuidance } from "./checkin-guidance";
 import { ensureShellOverlayListener, subscribeShellOverlayEvents } from "../shell-call-overlay";
+import { sendShellNotification } from "../shell-notify";
 import type { CheckInOutcome } from "./types";
 import { loadVirtualLifeState } from "../life/life-storage";
 import { getActorClock, getCurrentActorSchedule, resolveActorLifeNow } from "../life/life-runtime";
@@ -263,7 +264,7 @@ export async function deliverUserShot(outcome: CheckInOutcome): Promise<{ ok: bo
       content: "",
       mediaType: "image",
       mediaUrl: record.ref,
-      mediaData: { label: "给你看看我现在这边" },
+      mediaData: { label: "给你看看我现在这边", screenshotShot: true },
     });
     void requestBackgroundChatReply(sessionId).catch(() => undefined);
     return { ok: true };
@@ -286,6 +287,12 @@ export async function flushPendingUserShot(): Promise<boolean> {
   const pending = consumePendingUserShot();
   if (!pending) return false;
   const result = await deliverUserShot(pending);
+  if (!result.ok && result.reason) {
+    // 这条路上用户刚点完「发给它」就把 App 放下了，屏幕上什么反馈都没有——
+    // 失败必须留下痕迹，否则就是「点了没反应」。
+    console.warn("[Screenshot] 用户主动截屏没发出去：", result.reason);
+    sendShellNotification("小手机", `刚才那张截图没发出去：${result.reason}`, null, null);
+  }
   return result.ok;
 }
 
@@ -328,7 +335,7 @@ export async function flushPendingFocusPassCheckIn(): Promise<boolean> {
         content: "",
         mediaType: "image",
         mediaUrl: stored.ref,
-        mediaData: { label: "通行证查岗自证" },
+        mediaData: { label: "通行证查岗自证", screenshotShot: true },
         status: "sent",
       });
       void requestBackgroundChatReply(session.id, {
@@ -373,16 +380,45 @@ export function startUserShotBridge(): () => void {
   if (typeof window === "undefined") return () => { /* noop */ };
   if (!hasCheckInBridge()) return () => { /* noop */ };
 
+  let stopped = false;
+  let flushing = false;
+  const flush = () => {
+    if (stopped || flushing) return;
+    flushing = true;
+    void flushPendingUserShot().catch(() => undefined).finally(() => { flushing = false; });
+  };
+  const flushIfVisible = () => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    flush();
+  };
+
   // 挂载时补发：点球那一刻/原生查岗结果落盘时页面若已被系统回收，只能靠这里捞回来
-  void flushPendingUserShot().catch(() => undefined);
+  flush();
   void flushPendingFocusPassCheckIn().catch(() => undefined);
 
   ensureShellOverlayListener();
-  return subscribeShellOverlayEvents((event) => {
+  const unsubscribe = subscribeShellOverlayEvents((event) => {
     if (event.action !== "checkIn") return;
-    void flushPendingUserShot().catch(() => undefined);
+    flush();
     void flushPendingFocusPassCheckIn().catch(() => undefined);
   });
+
+  // 兜底轮询：原生派事件的 payload 里藏着整张图的 base64（几百 KB 到几 MB），
+  // 经 evaluateJavascript 投递时可能超过上限而**静默失败**——事件落空，图就
+  // 一直攥在原生手里，用户看到的就是「点了发给它，聊天里没消息」。
+  // consumePendingUserShot 空的时候只回一个空串，代价可以忽略。
+  const timer = window.setInterval(flushIfVisible, 2000);
+  // 从别的 App 切回来时立刻补一次，不等下一个 tick。
+  document.addEventListener("visibilitychange", flushIfVisible);
+  window.addEventListener("focus", flushIfVisible);
+
+  return () => {
+    stopped = true;
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", flushIfVisible);
+    window.removeEventListener("focus", flushIfVisible);
+    unsubscribe();
+  };
 }
 
 /**

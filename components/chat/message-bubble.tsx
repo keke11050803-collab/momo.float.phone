@@ -15,7 +15,7 @@ import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { GeneratedImagePromptDialog } from "@/components/chat/generated-image-prompt-dialog";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
-import { binauralizeSource, isBinauralEnabled } from "@/lib/binaural";
+import { binauralizeSource, isBinauralEnabled, parsePlaces } from "@/lib/binaural";
 import { isInvisibleOrWhitespaceOnly } from "@/lib/rich-message-parser";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -1507,7 +1507,9 @@ function ImageBubble({
     const [retryError, setRetryError] = useState("");
     const [failureNotice, setFailureNotice] = useState("");
     const isPending = regenerating || (!resolvedUrl && d?.imageGenerationStatus === "pending");
-    const canRegenerate = Boolean(d?.label?.trim());
+    // 真实截屏不能「重新生成」：那会拿 label（“给你看看我现在这边”）当提示词重生一张
+    // AI 图，把他自己的屏幕直接换掉。
+    const canRegenerate = Boolean(d?.label?.trim()) && d?.screenshotShot !== true;
     const [showPreview, setShowPreview] = useState(false);
 
     const [hasRef, setHasRef] = useState(() => hasCharacterReferenceImage(characterId));
@@ -2353,7 +2355,7 @@ function MediaFileBubble({
         // 重试把状态落库为 pending（见 generated-image-retry.ts），角标据此显示——
         // 比组件内的 imageRegenerating 可靠：滚远了卸载再回来，角标还在。
         const imageRegenPending = imageRegenerating;
-        const canRegenerateImage = Boolean(msg.mediaData?.label?.trim());
+        const canRegenerateImage = Boolean(msg.mediaData?.label?.trim()) && msg.mediaData?.screenshotShot !== true;
         return (
             <div className="chat-generated-image-retry-stack">
                 <div className="chat-generated-image-regen-wrap">
@@ -2610,6 +2612,8 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
     const needsResynthesis = msg.role !== "user" && synthesizedFromText !== speechText;
     const duration = msg.mediaData?.voiceDuration || Math.max(2, Math.ceil(speechText.length / 4));
+    // 角色在 [语音条@左耳贴近:…] 里指定的位置；没写就是空数组，服务端自己随机走位
+    const binauralTags = parsePlaces(msg.mediaData?.binauralPlace);
 
     const playSrc = (src: string, stored = false) => {
         objectUrlRef.current = stored ? src : null;
@@ -2642,7 +2646,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         setSynthesizing(true);
         let rendered: string | null = null;
         try {
-            rendered = await binauralizeSource(src);
+            rendered = await binauralizeSource(src, binauralTags);
         } catch {
             rendered = null;
         }

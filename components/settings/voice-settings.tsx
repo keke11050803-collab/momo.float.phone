@@ -638,10 +638,10 @@ export function VoiceSettings() {
 
             <div className="ui-toggle-row">
                 <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="menu-label font-medium">语音条近场双耳</span>
+                    <span className="menu-label font-medium">人声近场双耳</span>
                     <span className="menu-desc">
-                        戴耳机才听得出来：假人头近场录音，声音会贴着左耳、右耳、脑后走。
-                        只作用于聊天里的语音条，首次朗读多等 1–2 秒，之后走缓存。
+                        戴耳机才听得出来：假人头（KU100）近场录音的头部响应，声音会贴着左耳、右耳、脑后走。
+                        语音条由服务器渲染（首次多等 1–2 秒，之后走缓存）；通话在手机本地实时卷积，不额外等。
                     </span>
                 </div>
                 <Toggle

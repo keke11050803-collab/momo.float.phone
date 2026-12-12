@@ -2,6 +2,7 @@
 
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
 import { loadVoiceConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
+import { createBinauralChain, createMorphChain, loadHrir, pickPlace, planCallRoute, type BinauralPlace, type CallNearHint } from "./binaural-rt";
 
 export type VoiceApiConfigResolved = VoiceApiConfig;
 
@@ -431,7 +432,10 @@ function playAudioBlobElement(blob: Blob): { promise: Promise<void>; abort: () =
  * session back to the microphone (lets SpeechRecognition restart next turn).
  * Returns an abort function to stop playback early. Playback is sequential.
  */
-export function playAudioBlob(blob: Blob): { promise: Promise<void>; abort: () => void } {
+export function playAudioBlob(
+    blob: Blob,
+    opts?: { binaural?: boolean; route?: BinauralPlace[] | null; near?: CallNearHint },
+): { promise: Promise<void>; abort: () => void } {
     const ctx = getAudioContext();
     if (!ctx) return playAudioBlobElement(blob);
 
@@ -440,9 +444,12 @@ export function playAudioBlob(blob: Blob): { promise: Promise<void>; abort: () =
     let source: AudioBufferSourceNode | null = null;
 
     let gain: GainNode | null = null;
+    let extra: AudioNode[] = [];
+    let morphCleanup: (() => void) | null = null;
     let fallbackAbort: (() => void) | null = null;
 
     const cleanupWebAudio = () => {
+        if (morphCleanup) { try { morphCleanup(); } catch {} morphCleanup = null; }
         if (source) {
             source.onended = null;
             try { source.stop(); } catch {}
@@ -450,6 +457,8 @@ export function playAudioBlob(blob: Blob): { promise: Promise<void>; abort: () =
             source = null;
         }
         if (gain) { try { gain.disconnect(); } catch {} }
+        for (const n of extra) { try { n.disconnect(); } catch {} }
+        extra = [];
         if (_activeGain === gain) _activeGain = null;
         gain = null;
         // Suspend so iOS hands the audio session back to the microphone.
@@ -484,7 +493,36 @@ export function playAudioBlob(blob: Blob): { promise: Promise<void>; abort: () =
                 // Route through a gain node so the in-app volume slider applies.
                 gain = ctx.createGain();
                 gain.gain.value = _ttsVolume;
-                source.connect(gain);
+                let tail: AudioNode = source;
+                // 通话场景：本地 KU100 HRIR 卷积，零延迟双耳人声。
+                // 四路 IR 同时卷积 + 增益交叉淡化：声音会沿路线慢慢绕过人头，
+                // 而不是「每句换一个位置」地硬切；上一句停在哪儿，这一句从那儿接着走。
+                if (opts?.binaural) {
+                    const plan = planCallRoute(opts.route || []);
+                    let tail2: AudioNode | null = null;
+                    try {
+                        const morph = await createMorphChain(ctx);
+                        if (morph && !settled) {
+                            source.connect(morph.input);
+                            extra.push(morph.input, morph.output);
+                            morph.schedule(plan, opts.near ?? null, ctx.currentTime + 0.02, audioBuffer.duration);
+                            morphCleanup = morph.dispose;
+                            tail2 = morph.output;
+                        }
+                    } catch { }
+                    if (!tail2) {
+                        // 四路链搭不起来（IR 解码失败等）就退回单点卷积，别让通话没声
+                        const ir = await loadHrir(ctx, plan[plan.length - 1] || pickPlace());
+                        if (ir && !settled) {
+                            const chain = createBinauralChain(ctx, ir);
+                            source.connect(chain.input);
+                            extra.push(chain.input, chain.output);
+                            tail2 = chain.output;
+                        }
+                    }
+                    if (tail2) tail = tail2;
+                }
+                tail.connect(gain);
                 gain.connect(ctx.destination);
                 _activeGain = gain;
                 source.onended = finalize;
