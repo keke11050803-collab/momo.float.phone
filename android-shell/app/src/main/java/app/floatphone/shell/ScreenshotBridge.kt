@@ -43,6 +43,13 @@ object ScreenshotBridge {
     @Volatile
     private var capturing = false
 
+    /** 延时截屏已排队。等倒计时的这几秒里再点一次不该叠出第二张。 */
+    @Volatile
+    private var queued = false
+
+    /** 延时执行用；takeScreenshot 本身要求主线程。 */
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
     /** 回调线程：缩图与 PNG 编码不该占主线程。 */
     private val executor: ExecutorService by lazy {
         Executors.newSingleThreadExecutor { runnable ->
@@ -62,7 +69,7 @@ object ScreenshotBridge {
     fun attach(target: AccessibilityService?) {
         service = target
         // 服务断开时把进行中标志清掉，否则重连后第一次截屏会被误判成「上一张还没完」。
-        if (target == null) capturing = false
+        if (target == null) { capturing = false; queued = false }
     }
 
     /** 能不能截。真正成不成还要看 takeScreenshot 的回调。 */
@@ -135,21 +142,32 @@ object ScreenshotBridge {
      *         画面稍后经 ShellBus 的 'screenshot' 事件推回网页
      *         （成功带 base64/width/height，失败带 reason）。
      */
-    fun capture(): JSONObject {
+    fun capture(delayMs: Int = 0): JSONObject {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return fail("系统版本太低，截屏需要 Android 11 及以上")
         }
         if (service == null) return fail("无障碍服务没有开启，截屏无法进行")
-        if (capturing) return fail("上一张还没截完，请稍等一下")
+        if (capturing || queued) return fail("上一张还没截完，请稍等一下")
 
-        captureBitmap { bitmap, error ->
-            if (bitmap == null) {
-                val reason = error ?: "截屏失败"
-                recordFailure("capture", reason)
-                publish(JSONObject().put("ok", false).put("reason", reason))
-                return@captureBitmap
+        val shot = Runnable {
+            queued = false
+            captureBitmap { bitmap, error ->
+                if (bitmap == null) {
+                    val reason = error ?: "截屏失败"
+                    recordFailure("capture", reason)
+                    publish(JSONObject().put("ok", false).put("reason", reason))
+                    return@captureBitmap
+                }
+                encodeAndPublish(bitmap)
             }
-            encodeAndPublish(bitmap)
+        }
+        if (delayMs <= 0) {
+            shot.run()
+        } else {
+            // 延时截屏：给用户时间切到别的 App。无障碍的 takeScreenshot 不看本应用
+            // 是否在前台，所以切走之后照样能截到对方屏幕。
+            queued = true
+            handler.postDelayed(shot, delayMs.toLong())
         }
         return JSONObject().put("ok", true).put("accepted", true)
     }

@@ -2992,6 +2992,18 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             return ScreenshotBridge.capture().toString()
         }
 
+        /**
+         * 延时截屏：等 delayMs 毫秒再取画面，让用户有时间切到他想给我看的那个 App。
+         *
+         * 和 captureScreenshot 同样只回「受理了没」，画面仍走 'screenshot' 事件。
+         * 上限 15 秒，防止网页传个离谱的值把排队挂在那儿。
+         */
+        @JavascriptInterface
+        fun captureScreenshotDelayed(delayMs: Int): String {
+            if (!isTrustedShellPage()) return "{\"ok\":false,\"error\":\"blocked\"}"
+            return ScreenshotBridge.capture(delayMs.coerceIn(0, 15_000)).toString()
+        }
+
         // ── 查岗预览浮层（截屏先给用户过目，同意才发给角色）────
 
         /** 查岗服务能力与状态（系统支持 / 无障碍 / 浮窗权限）。 */
