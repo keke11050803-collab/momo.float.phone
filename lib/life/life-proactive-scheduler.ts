@@ -16,6 +16,14 @@ import { resolveActorLocation } from "./life-runtime";
 import type { VirtualLifeState } from "./life-types";
 import { recordLifeDiagnostic } from "./life-diagnostics";
 import { LIFE_PRESENCE_LEASE_UPDATED_EVENT } from "./life-scheduler-coordinator";
+import {
+  isLifeAutoCharacterAllowed,
+  isLifeAutoTaskEnabled,
+  loadLifeApiPolicy,
+  recordLifeApiCall,
+  resolveLifeApiConfigId,
+  type LifeApiPolicy,
+} from "./life-api-policy";
 
 const PLAYER_ID = "player";
 const LIFE_PROACTIVE_MESSAGES_ENABLED = true; // 用户明确要求恢复主动消息：日程与消息任务都保持启用。
@@ -83,33 +91,43 @@ function hasUsableLifeApiConfig(characterId: string): boolean {
  * 生活调度 tick 的自动续排：复用生活页现有 AI 日程生成入口，
  * 受 settings.enabled 与聊天 API 配置约束；每个 tick 最多处理一位角色。
  */
-async function runAutoScheduleRenewal(state: VirtualLifeState): Promise<boolean> {
+async function runAutoScheduleRenewal(state: VirtualLifeState, policy: LifeApiPolicy): Promise<boolean> {
   if (!state.settings.enabled) return false;
+  // 用户在「生活现场接口」面板里关掉七日日程自动续排时，这里就别再自己补日程去烧接口。
+  if (!isLifeAutoTaskEnabled(policy, "schedule")) return false;
   const characters = loadCharacters();
   if (!characters.length) return false;
   const nowMs = Date.now();
   if (nowMs - lastAutoScheduleAttemptAt < AUTO_SCHEDULE_MIN_RUN_GAP_MS) return false;
   const records = readAutoScheduleState();
   const due = characters.find(character => {
+    // 没被勾选「允许自动调用」的角色，连日程都不给它自动续。
+    if (!isLifeAutoCharacterAllowed(policy, character.id)) return false;
+    // 接口得有着落：要么面板里指定了，要么配置绑定里绑着，否则这次别打模型。
+    if (!resolveLifeApiConfigId(policy, character.id) && !hasUsableLifeApiConfig(character.id)) return false;
     if (!needsLifeScheduleAutoRenewal(state, character.id, nowMs)) return false;
     return nowMs - (records[character.id]?.lastAutoScheduleAt ?? 0) >= AUTO_SCHEDULE_COOLDOWN_MS;
   });
   if (!due) return false;
+  // 角色可以单独指定接口；没指定就看配置绑定里有没有可用的 life 接口。
+  const apiConfigId = resolveLifeApiConfigId(policy, due.id);
   // 未配置可用的聊天 API 时不触发，也不写冷却；配置好后下一轮自然重试。
-  if (!hasUsableLifeApiConfig(due.id)) return false;
+  if (!apiConfigId && !hasUsableLifeApiConfig(due.id)) return false;
   lastAutoScheduleAttemptAt = nowMs;
   // 先记冷却再生成：即使请求超时或页面被杀，也不会在每个 tick 反复打模型。
   records[due.id] = { lastAutoScheduleAt: nowMs };
   writeAutoScheduleState(records);
   try {
     const { regenerateCharacterWeeklyScheduleWithAI } = await import("@/components/life/life-engine-app");
-    const result = await regenerateCharacterWeeklyScheduleWithAI(due);
+    const result = await regenerateCharacterWeeklyScheduleWithAI(due, { apiConfigId });
     if (!result.ok) {
       if (result.skipped) {
         // 另一处生成正在进行：撤销本次冷却，下一轮再试。
         const latestRecords = readAutoScheduleState();
         delete latestRecords[due.id];
         writeAutoScheduleState(latestRecords);
+      } else {
+        recordLifeApiCall({ task: "schedule", characterId: due.id, characterName: due.name, apiConfigId, ok: false, detail: result.message });
       }
       recordLifeDiagnostic({
         source: "AI 七日日程",
@@ -120,6 +138,7 @@ async function runAutoScheduleRenewal(state: VirtualLifeState): Promise<boolean>
       });
       return false;
     }
+    recordLifeApiCall({ task: "schedule", characterId: due.id, characterName: due.name, apiConfigId, ok: true, detail: "未来七天日程覆盖不足，自动续排一次" });
     const latest = loadVirtualLifeState();
     if (latest.settings.enabled) {
       saveVirtualLifeState(appendLifeTimelineEntry(latest, {
@@ -198,10 +217,12 @@ async function runOnce(): Promise<void> {
   running = true;
   try {
     let state = loadVirtualLifeState();
+    // 总闸门：用户在「生活现场接口」里的开关与角色白名单。
+    const policy = loadLifeApiPolicy();
     // 自动续排独立于「主动消息」硬关闭：只要生活引擎开启且 API 可用就会补足未来日程。
-    if (await runAutoScheduleRenewal(state)) state = loadVirtualLifeState();
-    if (!LIFE_PROACTIVE_MESSAGES_ENABLED || !state.settings.enabled || !state.settings.enableCharacterAutonomy || state.settings.enableProactiveSceneMessages === false) {
-      const disabledKey = [state.settings.enabled, state.settings.enableCharacterAutonomy, state.settings.enableProactiveSceneMessages].join(":");
+    if (await runAutoScheduleRenewal(state, policy)) state = loadVirtualLifeState();
+    if (!LIFE_PROACTIVE_MESSAGES_ENABLED || !isLifeAutoTaskEnabled(policy, "proactive") || !state.settings.enabled || !state.settings.enableCharacterAutonomy || state.settings.enableProactiveSceneMessages === false) {
+      const disabledKey = [state.settings.enabled, state.settings.enableCharacterAutonomy, state.settings.enableProactiveSceneMessages, policy.masterEnabled, policy.proactiveMessages].join(":");
       if (disabledKey !== lastDisabledCleanupKey) {
         lastDisabledCleanupKey = disabledKey;
         await syncLifeScheduleSnapshot(true);
@@ -253,8 +274,12 @@ async function runOnce(): Promise<void> {
     if (!player) return;
     const characters = loadCharacters();
     // 玩家离开后，旧地点的线下循环立即撤销；角色离开玩家地点也撤销它自己的链。
+    // 没被勾选「允许自动调用」的角色当成不在场处理：它已经挂着的预约会被下面的逻辑撤掉。
     const coLocated = new Set(
-      characters.filter(character => characterLocation(state, character.id) === player.id).map(character => "life-scene:" + character.id),
+      characters
+        .filter(character => isLifeAutoCharacterAllowed(policy, character.id))
+        .filter(character => characterLocation(state, character.id) === player.id)
+        .map(character => "life-scene:" + character.id),
     );
     for (const scene of state.scenes) {
       for (const participant of scene.participants) {
@@ -273,6 +298,8 @@ async function runOnce(): Promise<void> {
     }
     const now = Date.now();
     for (const character of characters) {
+      // 角色白名单：没勾的角色一律不自发请求。
+      if (!isLifeAutoCharacterAllowed(policy, character.id)) continue;
       const actor = state.actorStates.find(item => item.ownerType === "character" && item.ownerId === character.id);
       if (/睡眠|睡觉|入睡|午休/.test(actor?.activity || "")) continue;
       const contact = loadChatContacts().find(item => item.characterId === character.id);
@@ -303,11 +330,13 @@ async function runOnce(): Promise<void> {
         ].join("\n\n"),
         appId: "life",
         appTags: ["life", "turn", "autonomy", ...(state.settings.enableCharacterAutonomy ? ["tools"] : [])],
+        apiConfigId: resolveLifeApiConfigId(policy, character.id),
         executeAtMs,        // No repeat counter: the cloud scheduler reuses this one durable row forever.
         source: "schedule",
       });
       writeLifeProactiveStatus({ at: new Date().toISOString(), ok: result.ok, character: character.name, reason: result.ok ? undefined : result.reason });
       if (result.ok) {
+        recordLifeApiCall({ task: "proactive", characterId: character.id, characterName: character.name, apiConfigId: resolveLifeApiConfigId(policy, character.id), ok: true, detail: "服务端预约已挂，预计 " + new Date(executeAtMs).toLocaleString("zh-CN") });
         try { localStorage.setItem(ARM_META_PREFIX + trigger, JSON.stringify({ executeAt: executeAtMs, cloudManaged: true, armed: true })); } catch { /* best effort */ }
       }
       recordLifeDiagnostic({ source: "主动调度", event: result.ok ? "离线主动任务已挂载" : "离线主动任务挂载失败", status: result.ok ? "ok" : "error", detail: result.ok ? character.name + " 的主动消息已提交服务端预约。" : character.name + "：" + (result.reason || "未知原因"), meta: { sceneId: scene.id, characterId: character.id, sessionId: session.id, executeAt: new Date(executeAtMs).toISOString() } });

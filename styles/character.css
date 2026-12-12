@@ -41,6 +41,21 @@
   border: none;
 }
 
+/* 档案页顶栏右侧两个按钮：表头右栏只有 40px，两个图标会被挤出屏幕被裁掉。
+   改成贴右绝对定位，整组从右往左排，永不溢出。 */
+.char-archive-shell .page-header-content,
+.char-archive-wall .page-header-content {
+  position: relative;
+}
+
+.char-archive-shell .page-header-right,
+.char-archive-wall .page-header-right {
+  position: absolute;
+  right: 6px;
+  width: auto;
+  gap: 2px;
+}
+
 /* ── 列表视图（照片墙） ── */
 
 /* 顶部纸胶带基础样式 */

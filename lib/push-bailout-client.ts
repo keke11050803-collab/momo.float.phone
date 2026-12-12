@@ -7,6 +7,7 @@ import { bgSetInterval, bgSetTimeout } from "./bg-timer";
 import { BAILOUT_DIRTY_EVENT } from "./bailout-dirty";
 import { BAILOUT_CANCEL_EVENT, type BailoutCancelDetail } from "./bailout-cancel";
 import { buildChatPromptMessages } from "./chat-engine";
+import { isLifeAutoCharacterAllowed, isLifeAutoTaskEnabled, loadLifeApiPolicy, resolveLifeApiConfigId } from "./life/life-api-policy";
 import { isCallActiveForSession } from "./call-session-store";
 import { buildProviderRequest, toLlmRequestMessages, type LlmRequestPayload } from "./llm-provider-adapter";
 import { loadChatMessages, loadChatSessions, loadFollowUpSchedule, resolveSessionCharacterId as resolveChatSessionCharacterId, type ChatMessage, type ChatSession } from "./chat-storage";
@@ -491,6 +492,8 @@ export async function armLifeSceneProactiveBailout(input: {
     prompt: string;
     appId?: string;
     appTags?: string[];
+    /** 自动链路指定的接口；不传就按配置绑定解析。 */
+    apiConfigId?: string;
     executeAtMs: number;
     /** 可选：服务端在这一单完成后继续按 interval 续排，实现 App 关闭后的循环主动消息。 */
     repeat?: { intervalMs: number; remaining: number };
@@ -498,6 +501,18 @@ export async function armLifeSceneProactiveBailout(input: {
     source?: "foreground" | "manual" | "schedule";
 }): Promise<BailoutArmResult> {
     if (!bailoutEnabled()) return { ok: false, reason: "当前环境不支持服务端离线预约" };
+    // 总闸门：自动链路（场景前台兜底 / 日程预约）必须先过硬开关与角色白名单，
+    // 否则云端 idleRepeat 自己续排的链会绕过设置面板继续烧接口。
+    // manual 是用户自己点的，不算自动，不拦。
+    const autoSource = (input.source ?? "foreground") !== "manual";
+    const lifePolicy = autoSource ? loadLifeApiPolicy() : null;
+    if (lifePolicy) {
+        const task = (input.source ?? "foreground") === "schedule" ? "proactive" : "scene";
+        if (!isLifeAutoTaskEnabled(lifePolicy, task)) return { ok: false, reason: "自动调用已在「生活现场接口」里关闭" };
+        if (!isLifeAutoCharacterAllowed(lifePolicy, input.characterId)) return { ok: false, reason: "该角色未开启自动调用" };
+    }
+    // 面板里指定的接口优先，没指定就交给配置绑定去解析（保持老行为）。
+    const lifeApiConfigId = input.apiConfigId ?? (lifePolicy ? resolveLifeApiConfigId(lifePolicy, input.characterId) : undefined);
     try {
         if (!(await hasAccountPushSubscription())) return { ok: false, reason: "当前账号没有可用的离线推送订阅" };
         if (isWithinPushQuietHours(input.executeAtMs)) return { ok: false, reason: "触发时间落在推送安静时段内" };
@@ -517,7 +532,7 @@ export async function armLifeSceneProactiveBailout(input: {
         const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
             session,
             [promptMessage],
-            { appId: input.appId ?? "life", appTags: input.appTags ?? ["life", "turn", "autonomy"], includeDirectChatEntries: false },
+            { appId: input.appId ?? "life", appTags: input.appTags ?? ["life", "turn", "autonomy"], apiConfigId: lifeApiConfigId, includeDirectChatEntries: false },
         );
         const request = buildProviderRequest(config, preset, toLlmRequestMessages(llmMessages));
         const posted = await postBailoutJob({

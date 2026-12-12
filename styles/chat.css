@@ -7458,3 +7458,105 @@
 
 .chat-quote-classic{display:flex;flex-direction:column;gap:6px;min-width:0;overflow-wrap:anywhere}.chat-quote-classic-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;padding:5px 9px;border-radius:6px;border-left:3px solid currentColor;background:#0001;font-size:.85em;opacity:.85;cursor:pointer}
 
+
+/* ── 会话返回按钮：未读数字 / 小红点 ──
+   chat-unread-pill.tsx 里 span.sp-unread-count 只是给读屏的重复文案，
+   界面上那个数字是旁边 svg + mask 画出来的。这个类一直没定义过，
+   于是返回按钮上会同时冒出「文字数字」和「svg 数字」两份。
+   dotOnly 模式用的小红点也是同样情况，等于凭空消失。 */
+.sp-unread-count { display: none; }
+
+.imessage-header-button[data-has-unread] { position: relative; }
+
+.sp-unread-dot {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff3b30;
+  box-shadow: 0 0 0 2px var(--c-panel, #fff);
+  pointer-events: none;
+}
+/* ── 动作描写：单独成块 ──
+   模型常把（她笑了笑）单独写一行。以前它跟台词挤在同一个气泡里，
+   分不清哪句是说出口的。这里把外层气泡退成透明容器（.chat-bubble-stacked），
+   台词各自成一个气泡，动作变成一个居中的小条——看上去就是两块独立的东西，
+   但 DOM 上仍是一条消息，长按、编辑、删除那些逻辑不受影响。 */
+.chat-bubble-stacked {
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+/* display:contents 让段子直接成为上面那个 flex 的成员，不额外套一层盒子 */
+.chat-bubble-stacked .chat-body-stack {
+  display: contents;
+}
+.chat-bubble-stacked .chat-seg-speech {
+  background: var(--c-bubble-other);
+  color: var(--c-text-title);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: calc(13.5px*var(--app-text-scale,1));
+  line-height: 1.6;
+  align-self: flex-start;
+  overflow: hidden;
+}
+.chat-bubble-role-user.chat-bubble-stacked .chat-seg-speech {
+  background: var(--c-bubble-self);
+  color: #fff;
+  align-self: flex-end;
+}
+/* 动作描写：靠左的旁白条，跟角色气泡同一边，左边一根细竖线
+   —— 不居中、不铺底色，免得看着像第二个聊天气泡 */
+.chat-action-note {
+  align-self: flex-start;
+  max-width: 78%;
+  padding: 1px 0 1px 10px;
+  border-left: 2px solid rgba(127, 127, 127, 0.35);
+  background: none;
+  color: #8e8e93;
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  word-break: break-word;
+}
+/* 分段消息：整行都占满，动描条才能贴到屏幕左边（台词彼此仍按 78% 收窄） */
+.chat-msg-content-wrap-stacked {
+  max-width: 100%;
+  width: 100%;
+}
+.chat-msg-content-wrap-stacked .chat-seg-speech {
+  max-width: 78%;
+}
+/* 动作描写：通话字幕里的旁白条，跟聊天页同一套样子 */
+.call-subtitle.call-subtitle-stacked {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  text-shadow: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.call-subtitle-stacked .call-subtitle-speech {
+  background: color-mix(in srgb, var(--c-overlay) 70%, transparent);
+  padding: 6px 14px;
+  border-radius: 8px;
+  text-shadow: 0 1px 2px color-mix(in srgb, var(--c-overlay) 50%, transparent);
+}
+.call-subtitle-action {
+  padding: 1px 0 1px 10px;
+  border-left: 2px solid rgba(255, 255, 255, 0.42);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: calc(11.5px*var(--app-text-scale,1));
+  line-height: 1.5;
+  max-width: 88%;
+  word-break: break-word;
+}

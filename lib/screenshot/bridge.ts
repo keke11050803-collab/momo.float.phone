@@ -18,6 +18,8 @@ import type { ScreenshotCapabilities, ScreenshotCaptureResult, ScreenshotDiagnos
 type ScreenshotBridgeLike = {
   getScreenshotCapabilities?: () => string;
   captureScreenshot?: () => string;
+  /** 老 APK 没有这个方法；有它才能延时截屏（先切到别的 App 再截）。 */
+  captureScreenshotDelayed?: (delayMs: number) => string;
   getScreenshotDiagnostics?: () => string;
 };
 
@@ -87,7 +89,7 @@ function parseAck(raw: unknown): CaptureAck {
  *                  超时多半是无障碍中途被关或 ROM 卡住，此时必须给失败，
  *                  否则 Promise 永远悬着、界面一直转圈。
  */
-export function captureScreenshot(timeoutMs = 8000): Promise<ScreenshotCaptureResult> {
+export function captureScreenshot(timeoutMs = 8000, delayMs = 0): Promise<ScreenshotCaptureResult> {
   return new Promise<ScreenshotCaptureResult>((resolve) => {
     if (!isCompatibilityFeatureEnabled("screenshot")) {
       resolve({ ok: false, reason: "截屏接口已在系统设置 → 设备兼容性中停用" });
@@ -129,14 +131,18 @@ export function captureScreenshot(timeoutMs = 8000): Promise<ScreenshotCaptureRe
       }
     });
 
+    // 延时截屏要把倒计时的秒数也算进超时，否则 3 秒延时 + 8 秒等待只剩下 5 秒可用。
     cleanup.timer = setTimeout(() => {
       finish({ ok: false, reason: "截屏超时了，请确认无障碍服务还开着，然后重试" });
-    }, Math.max(1000, timeoutMs));
+    }, Math.max(1000, timeoutMs + Math.max(0, delayMs)));
 
     // 发起。这里同步抛或返回失败都在 finish 之前，settled 保证只结算一次。
     let ack: CaptureAck;
     try {
-      ack = parseAck(b.captureScreenshot());
+      // 有延时能力就走延时：用户点完这几秒正好切到别的 App，截到的才是他想给我看的画面。
+      ack = delayMs > 0 && typeof b.captureScreenshotDelayed === "function"
+        ? parseAck(b.captureScreenshotDelayed(delayMs))
+        : parseAck(b.captureScreenshot());
     } catch {
       ack = { ok: false, reason: "截屏调用失败" };
     }

@@ -364,6 +364,8 @@ type ChatPromptBuildOptions = {
     periodCareContext?: string;
     appId?: string;
     appTags?: string[];
+    /** 临时指定 API 配置 id（生活现场自动链路用）。不传就走配置绑定。 */
+    apiConfigId?: string;
     attachedImages?: string[];
     excludeOfflineSessionId?: string;
     promptProfile?: CustomAppPromptProfile;
@@ -1896,13 +1898,17 @@ export async function buildChatPromptMessages(
     const resolvedAppId = options?.appId ?? "chat";
     const bindings = loadBindingConfig();
     const activeSlot = resolveBinding(bindings, character.id, resolvedAppId);
+    // 生活现场等自动链路可以临时指定接口（用户在「生活现场接口」面板里按角色或全局选的那个）。
+    // 指定了就优先用指定的，没指定才走配置绑定；指定的接口已被删除时退回绑定，避免自动任务整条停摆。
+    const overrideApiConfigId = options?.apiConfigId?.trim();
 
-    if (!activeSlot.apiConfigId) {
+    if (!activeSlot.apiConfigId && !options?.apiConfigId) {
         throw new ChatEngineError(`No API Configuration bound for ${character.name}. Please go to Settings -> Chat to assign one.`);
     }
 
     const apiConfigs = loadApiConfigs();
-    const config = apiConfigs.find(c => c.id === activeSlot.apiConfigId);
+    const overriddenConfig = overrideApiConfigId ? apiConfigs.find(c => c.id === overrideApiConfigId) : undefined;
+    const config = overriddenConfig ?? apiConfigs.find(c => c.id === activeSlot.apiConfigId);
     if (!config) throw new ChatEngineError(`API Configuration not found for ${character.name}.`);
 
     const presets = loadPresets();
@@ -2125,6 +2131,30 @@ export async function buildChatPromptMessages(
         && !isOfflineMode && resolvedAppId === "chat" && !promptProfile && !options.followUpCount
         ? findCoverRequest(history, session.id) : undefined;
     if (coverRequest) llmMessages.push({ role: "system", content: coverRequestPrompt(coverRequest) });
+    // ── 语音通话专用：放宽长度 ────────────────────────────────
+    // 文字聊天的「大部分1-4句话」保持原样（那是微信体的节奏），但语音通话里
+    // 一句话太短听起来干巴巴，所以只在带 voice 标签的请求里放宽。
+    if (effectiveAppTags?.includes("voice") && !promptProfile) {
+        llmMessages.push({
+            role: "system",
+            content: [
+                "本轮是在打电话说话，长度跟着内容走：日常闲聊一两句就够；情绪上来、想撒娇、想解释、想吵架、想讲一件事时，可以多说几句、说长一些，别为了短而短。",
+            ].join("\n"),
+        });
+    }
+
+    // ── 动作描写开关（按角色，缺省关）─────────────────────────
+    // 关掉时明确禁止括号旁白，否则模型会自作主张补「（轻轻笑了笑）」这种描写。
+    // 文字聊天和语音通话都经过这里，所以一个开关管两边。
+    if (resolvedAppId === "chat" && !promptProfile && character.actionDescription !== true) {
+        llmMessages.push({
+            role: "system",
+            content: [
+                "本轮输出格式：不要写任何动作、神态、表情或心理描写，也不要用括号、星号、旁白交代动作。",
+                "只写角色真正说出口的话，像真人发微信一样自然。",
+            ].join("\n"),
+        });
+    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",
@@ -2193,7 +2223,7 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; appId?: string; appTags?: string[]; includeDirectChatEntries?: boolean; worldBookIdsOverride?: string[]; worldBookActivationContext?: string; promptProfile?: CustomAppPromptProfile; isolatedPromptContext?: boolean; toolsAllowed?: boolean },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; appId?: string; appTags?: string[]; apiConfigId?: string; includeDirectChatEntries?: boolean; worldBookIdsOverride?: string[]; worldBookActivationContext?: string; promptProfile?: CustomAppPromptProfile; isolatedPromptContext?: boolean; toolsAllowed?: boolean },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
@@ -2201,6 +2231,7 @@ export async function generateOfflineChatCompletion(
         {
             appTags: options?.appTags ?? ["chat", "offline"],
             appId: options?.appId,
+            apiConfigId: options?.apiConfigId,
             includeDirectChatEntries: options?.includeDirectChatEntries,
             worldBookIdsOverride: options?.worldBookIdsOverride,
             worldBookActivationContext: options?.worldBookActivationContext,

@@ -15,6 +15,7 @@ import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { GeneratedImagePromptDialog } from "@/components/chat/generated-image-prompt-dialog";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
+import { binauralizeSource, isBinauralEnabled } from "@/lib/binaural";
 import { isInvisibleOrWhitespaceOnly } from "@/lib/rich-message-parser";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -143,7 +144,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
             if (msg.mediaType?.startsWith("plugin:")) {
                 return <PluginKindBubble msg={msg} kind={msg.mediaType.slice("plugin:".length)} />;
             }
-            const textBubble = <TextBubble content={displayContent ?? msg.content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
+            const textBubble = <TextBubble content={displayContent ?? msg.content} role={msg.role} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
             return (
                 <>
                     {textBubble}
@@ -481,6 +482,57 @@ function mapMarkdownOutsideCode(text: string, mapper: (segment: string) => strin
 }
 
 /**
+ * 动描拆块总开关。
+ * false：整条消息就是一个气泡，动描和台词待在一起，生成完什么样就什么样。
+ * true ：角色消息里单独成行的（动描）拆成「台词气泡 + 左边竖线的旁白条」。
+ * 关掉只是不拆，下面的解析函数和样式都还在，想开改这一行就行。
+ */
+export const ACTION_NARRATION_SPLIT: boolean = true;
+
+/** 一条消息拆出来的段：说出口的话，还是括号里的动作。 */
+export type ChatBodySegment = { type: "speech" | "action"; text: string };
+
+/**
+ * 把一条纯文本消息拆成「台词 + 动作」段。
+ *
+ * 只认「整行就是一对括号」：`（她轻轻笑了笑）` 拆，`（笑）你好呀` 不拆——
+ * 后者拆开会把一句话剁成两半。代码块里一律不拆，那里可能是真代码。
+ * 没有任何动作段时返回单个 speech 段，调用方可以直接走老路径。
+ */
+export function splitActionNarration(content: string): ChatBodySegment[] {
+    const cleaned = normalizeTextBubbleContent(content);
+    if (!cleaned) return [];
+    // 带代码块的消息整体不拆：行内代码/代码块里的一对括号多半不是动作描写。
+    if (/```|`[^`\n]+`/.test(cleaned)) return [{ type: "speech", text: cleaned }];
+
+    const segments: ChatBodySegment[] = [];
+    let buffer: string[] = [];
+    const flushSpeech = () => {
+        const text = buffer.join("\n").trim();
+        if (text) segments.push({ type: "speech", text });
+        buffer = [];
+    };
+    for (const line of cleaned.split(/\r?\n/)) {
+        const match = line.match(/^[ \t]*[（(]([^（()）\n]{1,200})[)）][ \t]*$/);
+        if (match) {
+            flushSpeech();
+            const inner = match[1].trim();
+            if (inner) segments.push({ type: "action", text: inner });
+        } else {
+            buffer.push(line);
+        }
+    }
+    flushSpeech();
+    return segments;
+}
+
+/** 这条消息里有没有单独成行的动作描写（决定气泡要不要拆成多块）。 */
+export function hasActionNarration(content: string): boolean {
+    return splitActionNarration(content).some(segment => segment.type === "action");
+}
+
+
+/**
  * 浏览器无法直接打开的支付类 scheme（微信 Native 扫码付、支付宝等）。
  * 命中后在气泡里渲染 ScanPayCard（二维码 + 在钱包中打开 + 复制），并从正文里剥掉这串。
  */
@@ -725,7 +777,25 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     );
 });
 
-function TextBubble({ content, onActionSelect, defaultTranslationExpanded = false }: { content: string; onActionSelect?: (text: string) => void; defaultTranslationExpanded?: boolean }) {
+function TextBubble({ content, role, onActionSelect, defaultTranslationExpanded = false }: { content: string; role?: string; onActionSelect?: (text: string) => void; defaultTranslationExpanded?: boolean }) {
+    // 有单独成行的动作描写时拆成两块：台词还是正常气泡，动作变成靠左的旁白条。
+    // 外层气泡由 chat-bubble-stacked 变成透明容器，所以看上去是两块独立的东西。
+    // 只拆角色自己的动描。用户发的消息整条照旧，不拆。
+    const segments = splitActionNarration(content);
+    const hasAction = ACTION_NARRATION_SPLIT && role === "assistant" && segments.some(segment => segment.type === "action");
+    if (hasAction) {
+        return (
+            <div className="chat-body-stack">
+                {segments.map((segment, index) => segment.type === "action" ? (
+                    <div key={`action-${index}`} className="chat-action-note">{segment.text}</div>
+                ) : (
+                    <div key={`speech-${index}`} className="chat-seg-speech">
+                        <BilingualTextBlock text={segment.text} onActionSelect={onActionSelect} mode="markdown" defaultExpanded={defaultTranslationExpanded} />
+                    </div>
+                ))}
+            </div>
+        );
+    }
     return <BilingualTextBlock text={content} onActionSelect={onActionSelect} mode="markdown" defaultExpanded={defaultTranslationExpanded} />;
 }
 
@@ -2561,6 +2631,34 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         audio.play().catch(finalize);
     };
 
+    // 双耳近场（可选）：只处理「对方」的语音条。任何异常——服务端超时、渲染失败、
+    // fetch 不通（自定义协议）——一律原样播，宁可普通立体声也不要卡住或没声。
+    const playSrcSmart = async (src: string, stored = false) => {
+        if (msg.role === "user" || src.startsWith("asset://") || !isBinauralEnabled()) {
+            setSynthesizing(false);
+            playSrc(src, stored);
+            return;
+        }
+        setSynthesizing(true);
+        let rendered: string | null = null;
+        try {
+            rendered = await binauralizeSource(src);
+        } catch {
+            rendered = null;
+        }
+        if (!mountedRef.current) return;
+        setSynthesizing(false);
+        if (rendered) {
+            // 原音频（object URL）已经取完，可以回收
+            if (stored) {
+                try { URL.revokeObjectURL(src); } catch { /* ignore */ }
+            }
+            playSrc(rendered);
+            return;
+        }
+        playSrc(src, stored);
+    };
+
     // 点击才合成（不再挂载即合成）：已有音频直接播；没有就现场合成一次，
     // 合成结果已在任务内落库，之后任何时候点都是直接播放，不再消耗额度。
     const handlePlay = async () => {
@@ -2577,7 +2675,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         if (msg.mediaUrl && (!needsResynthesis || msg.role === "user" || !characterId)) {
             const stored = isMediaStoreRef(msg.mediaUrl);
             if (!stored && !msg.mediaUrl.startsWith("asset://")) {
-                playSrc(msg.mediaUrl);
+                await playSrcSmart(msg.mediaUrl);
                 return;
             }
             setSynthesizing(true);
@@ -2588,7 +2686,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
                     if (stored && src) URL.revokeObjectURL(src);
                     return;
                 }
-                if (src) playSrc(src, stored);
+                if (src) await playSrcSmart(src, stored);
                 else setSynthError("原语音文件已不可用");
             } catch {
                 if (mountedRef.current) setSynthError("语音读取失败");
@@ -2601,11 +2699,10 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         setSynthesizing(true);
         setSynthError(null);
         synthesizeVoiceForMessage(msg.id, characterId, speechText)
-            .then((dataUrl) => {
+            .then(async (dataUrl) => {
                 if (onUpdate) onUpdate({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: speechText } });
                 if (!mountedRef.current) return;
-                setSynthesizing(false);
-                playSrc(dataUrl);
+                await playSrcSmart(dataUrl);
             })
             .catch((error: unknown) => {
                 if (!mountedRef.current) return;

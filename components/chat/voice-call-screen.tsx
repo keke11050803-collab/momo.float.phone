@@ -921,6 +921,18 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         }
     }, [session.contactId, playCallAudio]);
 
+    /**
+     * 重生成这一句的语音：丢掉缓存，重新合成再放一遍。
+     *
+     * 和「重听」的区别只在于**不信缓存**——重听是「我刚才没听清」，
+     * 重生成是「这句念得不好听」。合成失败时缓存本来就不会写，所以
+     * 这条路同时也是「上次哑了、现在再试一次」。
+     */
+    const handleRegenerateVoice = useCallback(async (sub: SubtitleEntry) => {
+        if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
+        audioCacheRef.current.delete(sub.id);
+        await handleReplaySubtitle(sub);
+    }, [handleReplaySubtitle]);
     /** 编辑一句：改写真实记录 + 同步字幕文本，并作废这句的音频缓存。 */
     const handleEditSubtitle = useCallback((sub: SubtitleEntry, next: string) => {
         releaseAudioRefs(sub.messageIds);
@@ -1343,6 +1355,13 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                 key: "regenerate",
                                 label: "重新生成这一句",
                                 onSelect: () => handleRegenerateSubtitle(sub),
+                            });
+                        }
+                        if (isAssistant) {
+                            actions.push({
+                                key: "respeak",
+                                label: "重新生成语音",
+                                onSelect: () => { void handleRegenerateVoice(sub); },
                             });
                         }
                         actions.push({

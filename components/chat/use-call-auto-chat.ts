@@ -21,6 +21,7 @@ import {
     randomAutoChatDelaySeconds,
     saveCallAutoChatConfig,
 } from "@/lib/call-auto-chat";
+import { ensureShellOverlayListener, subscribeShellOverlayEvents } from "@/lib/shell-call-overlay";
 
 /** 诊断日志前缀：控制台里按它过滤，一眼看全自动搭话的心跳 */
 const LOG_PREFIX = "[自动搭话]";
@@ -206,7 +207,7 @@ export function useCallAutoChat({
             );
         }
         tickedAtRef.current = Date.now();
-        const timer = window.setInterval(() => {
+        const tick = () => {
             tickedAtRef.current = Date.now();
             const current = configRef.current;
             if (!current.enabled) return;
@@ -243,9 +244,31 @@ export function useCallAutoChat({
             beforeTriggerRef.current?.();
             onTriggeredRef.current?.();
             runTurnRef.current();
-        }, 1000);
+        };
+
+        const timer = window.setInterval(tick, 1000);
+
+        // 原生也每秒推一条 tick。
+        //
+        // 安卓壳把网页切到后台后会冻结 setInterval（表现就是「切出去就不说话了，
+        // 回到 App 才补上」）。浮窗服务的心跳是原生线程，不受这限制，是唯一还能
+        // 把页面叫醒的节拍。两路都调 tick，靠 800ms 去重避免同秒算两次。
+        let lastTickAt = 0;
+        const runTick = () => {
+            const now = Date.now();
+            if (now - lastTickAt < 800) return;
+            lastTickAt = now;
+            tick();
+        };
+        ensureShellOverlayListener();
+        const unsubscribeTick = subscribeShellOverlayEvents((event) => {
+            if (event.action !== "tick") return;
+            runTick();
+        });
+
         return () => {
             window.clearInterval(timer);
+            unsubscribeTick();
             clearCallAutoChatStatusReader(buildStatus);
         };
         // callStateRef / runTurn 走 ref，不进依赖

@@ -12,6 +12,7 @@ import { loadCharacters } from "@/lib/character-storage";
 import { hydrateKvDb } from "@/lib/kv-db";
 import { addChatContact, createOrGetSession, hydrateChatStorage, loadChatContacts, loadChatMessages, loadChatSessions, resolveSessionCharacterId, type ChatMessage, type ChatSession } from "@/lib/chat-storage";
 import { generateOfflineChatCompletion } from "@/lib/chat-engine";
+import { isLifeAutoCharacterAllowed, isLifeAutoTaskEnabled, LIFE_API_POLICY_EVENT, loadLifeApiPolicy, recordLifeApiCall, resolveLifeApiConfigId, type LifeApiPolicy } from "@/lib/life/life-api-policy";
 import { extractDsmlToolCalls } from "@/lib/dsml-tool-calls";
 import { executeToolCalls, formatToolResults } from "@/lib/tool-executor";
 import { mergeImportedLifeLocations, parseImportedLifeLocations } from "@/lib/life/life-location-import";
@@ -99,7 +100,7 @@ let scheduleGenerationInFlight = false;
  */
 export async function regenerateCharacterWeeklyScheduleWithAI(
   character: Character,
-  options: { worldBooks?: WorldBookConfig[]; bindingConfig?: BindingConfig; onProgress?: (message: string) => void } = {},
+  options: { worldBooks?: WorldBookConfig[]; bindingConfig?: BindingConfig; onProgress?: (message: string) => void; apiConfigId?: string } = {},
 ): Promise<LifeScheduleGenerationResult> {
   const notify = options.onProgress ?? (() => undefined);
   if (scheduleGenerationInFlight) {
@@ -187,7 +188,7 @@ export async function regenerateCharacterWeeklyScheduleWithAI(
       ].join("\n\n")
     };
     const scheduleHistory = loadChatMessages(session.id).filter(message => message.status !== "failed" && !message.isRetracted);
-    const result = await generateOfflineChatCompletion(session, [...scheduleHistory, prompt], { appId: "life", appTags: ["life", "schedule"], includeDirectChatEntries: false });
+    const result = await generateOfflineChatCompletion(session, [...scheduleHistory, prompt], { appId: "life", appTags: ["life", "schedule"], apiConfigId: options.apiConfigId, includeDirectChatEntries: false });
     const raw = result.content.trim();
     const first = raw.indexOf("["); const last = raw.lastIndexOf("]");
     if (first < 0 || last <= first) throw new Error("模型没有返回有效 JSON 数组。");
@@ -447,6 +448,13 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
   const proactiveNextAtRef = useRef<Record<string, number>>({});
   const proactiveBusyRef = useRef(false);
   const proactiveLastSpeakerRef = useRef<Record<string, string>>({});
+  // 生活现场「自动调用接口」总闸门：接口选择、三个开关、角色白名单都在这里面。
+  const [lifeApiPolicy, setLifeApiPolicy] = useState<LifeApiPolicy>(() => loadLifeApiPolicy());
+  useEffect(() => {
+    const sync = () => setLifeApiPolicy(loadLifeApiPolicy());
+    window.addEventListener(LIFE_API_POLICY_EVENT, sync);
+    return () => window.removeEventListener(LIFE_API_POLICY_EVENT, sync);
+  }, []);
   const [inviteCharacterId, setInviteCharacterId] = useState("");
   const [inviteLocationId, setInviteLocationId] = useState("cafe");
   const [inviteActivity, setInviteActivity] = useState("一起喝杯咖啡");
@@ -740,10 +748,13 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
     previousActionOnly: boolean;
     allowEmpty: boolean;
     appTags: string[];
+    /** 自动回合可以指定接口；手动回合不传，走配置绑定。 */
+    apiConfigId?: string;
   }): Promise<{ parsed: ReturnType<typeof parseLifeOutput>; issues: LifeOutputIssue[]; raw: string }> => {
     const requestOptions = {
       appId: "life",
       appTags: input.appTags,
+      apiConfigId: input.apiConfigId,
       includeDirectChatEntries: false,
       signal: input.signal,
     };
@@ -2348,7 +2359,7 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
   };
   // Life-scene autonomy runs only while the app is open and the scene is visible.
   useEffect(() => {
-    if (!LIFE_PROACTIVE_MESSAGES_ENABLED || !ready || !settings.enabled || !settings.enableCharacterAutonomy || settings.enableProactiveSceneMessages === false || !activeScene || activeScene.status !== "active" || !immersiveScene) return;
+    if (!LIFE_PROACTIVE_MESSAGES_ENABLED || !isLifeAutoTaskEnabled(lifeApiPolicy, "scene") || !ready || !settings.enabled || !settings.enableCharacterAutonomy || settings.enableProactiveSceneMessages === false || !activeScene || activeScene.status !== "active" || !immersiveScene) return;
     let disposed = false;
     const refreshForegroundLease = () => setLifeSceneForegroundLease(activeScene.id, document.visibilityState === "visible");
     refreshForegroundLease();
@@ -2359,7 +2370,9 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
     const getRandomIntervalMs = () => (minIntervalMinutes + Math.floor(Math.random() * (maxIntervalMinutes - minIntervalMinutes + 1))) * 60_000;
     const candidateIds = [...new Set(activeScene.participants
       .filter(participant => participant.ownerType === "character" && participant.ownerId && participant.activity !== "离开")
-      .map(participant => participant.ownerId))];
+      .map(participant => participant.ownerId))]
+      // 角色白名单：没勾的角色根本不进候选池，永远不会被自动挑去说话。
+      .filter(characterId => isLifeAutoCharacterAllowed(lifeApiPolicy, characterId));
     const buildPrompt = (character: Character): string => {
       const sceneContext = buildLifeScenePromptContext(stateRef.current, activeScene, character.id);
       return [
@@ -2403,6 +2416,7 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
             prompt: buildPrompt(character),
             appId: "life",
             appTags: lifeAppTags("autonomy"),
+            apiConfigId: resolveLifeApiConfigId(lifeApiPolicy, character.id),
             executeAtMs: now + firstDelay,
             source: "foreground",
           }).then(result => {
@@ -2433,6 +2447,8 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
       const { character, session } = candidate;
       const lifeTurn = beginTurn({ kind: "life_scene", characterId: character.id, sessionId: session.id });
       if (!lifeTurn) return;
+      const lifeApiConfigId = resolveLifeApiConfigId(lifeApiPolicy, character.id);
+      recordLifeApiCall({ task: "scene", characterId: character.id, characterName: character.name, apiConfigId: lifeApiConfigId, detail: "页内场景自主回合" });
       // Replace only the old foreground one-shot fallbacks before starting a local turn.
       // The independent 20-minute schedule chain stays armed and defers against the foreground lease.
       await cancelLifeSceneProactiveBailouts(activeScene.id, candidateIds);
@@ -2454,6 +2470,7 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
           previousActionOnly,
           allowEmpty: true,
           appTags: lifeAppTags("autonomy"),
+          apiConfigId: lifeApiConfigId,
         });
         if (disposed || issues.length > 0) return;
         if (!parsed.action?.trim() && !parsed.dialogue.trim()) return;
@@ -2498,6 +2515,7 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
               prompt: buildPrompt(nextCandidate.character),
               appId: "life",
               appTags: lifeAppTags("autonomy"),
+              apiConfigId: resolveLifeApiConfigId(lifeApiPolicy, nextCandidate.character.id),
               executeAtMs: fallbackAt,
               source: "foreground",
             }).then(result => recordLifeDiagnostic({
@@ -2540,7 +2558,7 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
       // left, their online reconnect is re-armed; if still co-present, it stays
       // suppressed. The bailout layer independently rechecks presence before POST.
     };
-  }, [ready, settings.enabled, settings.enableCharacterAutonomy, settings.enableProactiveSceneMessages, settings.proactiveSceneIntervalMinutes, settings.proactiveSceneIntervalMaxMinutes, settings.keepDialogueConcise, activeScene?.id, activeScene?.status, activeScene?.locationId, activeScene?.participants.map(participant => participant.ownerType + ":" + participant.ownerId + ":" + participant.activity).join("|"), immersiveScene, characters, lifeAppTags, activeMaxConsecutiveActionOnly, settings.enableLifeFormatRepair, playerName]);
+  }, [ready, settings.enabled, settings.enableCharacterAutonomy, settings.enableProactiveSceneMessages, settings.proactiveSceneIntervalMinutes, settings.proactiveSceneIntervalMaxMinutes, settings.keepDialogueConcise, lifeApiPolicy, activeScene?.id, activeScene?.status, activeScene?.locationId, activeScene?.participants.map(participant => participant.ownerType + ":" + participant.ownerId + ":" + participant.activity).join("|"), immersiveScene, characters, lifeAppTags, activeMaxConsecutiveActionOnly, settings.enableLifeFormatRepair, playerName]);
   const sendSceneTurn = async (event?: FormEvent, forceReaction = false, notificationReplyId?: string, responseQueue?: string[], queuedTurn?: PendingLifeSceneTurn): Promise<"completed" | "deferred" | "failed"> => {
     event?.preventDefault();
     // Notification / forced reactions must use the already-persisted scene history, never an unsent composer draft.

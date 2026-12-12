@@ -203,12 +203,16 @@ export function ScreenshotSettings({ onNotice }: { onNotice?: (msg: string) => v
     }
   }, [update, onNotice, bridgeOk, supported, accessibilityOn]);
 
-  const doTest = useCallback(async () => {
+  /** delayMs = 0 立即截（只截到自己）；> 0 给用户时间切到别的 App 再截。 */
+  const doTest = useCallback(async (delayMs = 0) => {
     if (busy) return;
     setBusy(true);
+    if (delayMs > 0) {
+      onNotice?.(`${Math.round(delayMs / 1000)} 秒后截屏，快切到你想给我看的画面`);
+    }
     try {
       // silent：用户正盯着这个页面看结果，再弹一条系统通知纯属打扰
-      const result = await captureAndStoreScreenshot({ silent: true });
+      const result = await captureAndStoreScreenshot({ silent: true, delayMs });
       if (result.ok) {
         onNotice?.(`截到了 ${result.record.width}×${result.record.height}（${formatBytes(result.record.bytes)}）`);
         refresh();
@@ -775,10 +779,18 @@ export function ScreenshotSettings({ onNotice }: { onNotice?: (msg: string) => v
             <button
               type="button"
               className="ui-btn ui-btn-outline"
-              onClick={() => void doTest()}
+              onClick={() => void doTest(0)}
               disabled={busy}
             >
               {busy ? <Loader2 size={16} className="animate-spin" /> : "测试截屏"}
+            </button>
+            <button
+              type="button"
+              className="ui-btn ui-btn-outline"
+              onClick={() => void doTest(3000)}
+              disabled={busy}
+            >
+              3 秒后截（截别的 App）
             </button>
             <button type="button" className="ui-btn ui-btn-outline" onClick={refresh} disabled={busy}>
               重新检测

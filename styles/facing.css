@@ -333,3 +333,15 @@
 .facing-preset-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .facing-preset-row > :is(input,select) { min-width: 0; width: 100%; }
 .facing-preset-row > .facing-small { width: auto; min-height: 36px; padding: 7px 12px; white-space: nowrap; }
+
+/* ── 见面设置里的小字说明 ──
+   facing-hint 在 facing-app / facing-records 里用了十来处，一直没定义，
+   裸 p 标签默认带上下外边距，把设置项挤得很散。 */
+.facing-hint {
+  margin: 6px 0 0;
+  color: var(--c-text);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.55;
+  opacity: 0.62;
+}

@@ -56,7 +56,11 @@ export function readScreenshotStatus(): ScreenshotCapabilities & { bridgeAvailab
  * @param options.silent 为 true 时不发通知（设置页的「测试截屏」用——
  *        用户正盯着屏幕看结果，再弹一条通知纯属打扰）。
  */
-export async function captureAndStoreScreenshot(options?: { silent?: boolean }): Promise<ScreenshotOutcome> {
+/**
+ * @param options.delayMs 延时多少毫秒再截。大于 0 时用户有时间切到别的 App，
+ *        截到的就不是本应用自己的界面。老 APK 不支持延时，会退回立即截。
+ */
+export async function captureAndStoreScreenshot(options?: { silent?: boolean; delayMs?: number }): Promise<ScreenshotOutcome> {
   const config = loadScreenshotConfig();
   if (!config.enabled) {
     return { ok: false, reason: "还没有开启截屏（设置 → 看一眼我的屏幕）" };
@@ -72,7 +76,7 @@ export async function captureAndStoreScreenshot(options?: { silent?: boolean }):
     return { ok: false, reason: "无障碍服务没有开启，截屏无法进行" };
   }
 
-  const captured = await captureScreenshot();
+  const captured = await captureScreenshot(8000, Math.max(0, options?.delayMs ?? 0));
   if (!captured.ok) return { ok: false, reason: captured.reason };
 
   // 存进媒体库：与「粘贴 base64 图片」走同一条链路，聊天里能直接当图片用。

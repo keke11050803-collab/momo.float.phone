@@ -1,0 +1,326 @@
+/* ────────────────────────────────────────────────
+   感知 / 截图 / 签到 设置面板（per-* 前缀）
+   ────────────────────────────────────────────────
+   这些面板最早只写了类名没写样式，真机上是散架的：
+   图标被压成一条线、开关掉到文字下面、标签挤成一坨。
+   这里的每一个数值都照搬 styles/components.css 里原作者那套
+   .menu-* / .ui-* 的定义（13px 16px 行内边距、30px 图标块、
+   12.6px 标题、10.8px 说明、16px 卡片圆角…），不另起一套视觉。
+   ──────────────────────────────────────────────── */
+
+.per-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 28px;
+}
+
+/* ── 顶部说明区 ── */
+.per-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px var(--ui-padding, 16px) 0;
+}
+
+.per-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.per-hero-title {
+  font-size: calc(13.5px * var(--app-text-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--c-text-title);
+}
+
+.per-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-icon) 10%, transparent);
+  color: var(--c-icon);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.per-state[data-tone="on"] {
+  background: color-mix(in srgb, #2dd36f 16%, transparent);
+  color: #2ba85a;
+}
+
+.per-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.per-dot.is-pulse {
+  animation: per-dot-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes per-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.32; }
+}
+
+/* ── 说明 / 警告条 ── */
+.per-note {
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  line-height: 1.6;
+  color: var(--c-text);
+  background: color-mix(in srgb, var(--c-icon) 7%, transparent);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+
+.per-note.is-warn {
+  color: var(--c-danger);
+  background: color-mix(in srgb, var(--c-danger) 10%, transparent);
+}
+
+/* ── 三个数字块 ── */
+.per-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 8px;
+  border-radius: var(--ui-radius-panel);
+  background: var(--c-panel);
+}
+
+.per-metric {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.per-metric-value {
+  font-size: calc(19px * var(--app-text-scale, 1));
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--c-text-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.per-metric-label {
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 500;
+  color: var(--c-icon);
+}
+
+/* ── 行：等价于原作者的 .menu-item ── */
+.per-field,
+.per-cap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.per-field:not(:last-child)::after,
+.per-cap:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 16px;
+  right: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--c-card-border) 20%, transparent);
+}
+
+.per-field-body,
+.per-cap-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.per-field-label,
+.per-cap-name {
+  display: block;
+  font-size: calc(12.6px * var(--app-text-scale, 1));
+  font-weight: 600;
+  color: var(--c-text-title);
+}
+
+.per-field-hint,
+.per-cap-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--c-text);
+}
+
+.per-cap[data-available="false"] {
+  opacity: 0.62;
+}
+
+.per-cap-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--c-text-title) 7%, transparent);
+  color: var(--c-text-title);
+}
+
+.per-cap-toggle {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* ── 状态小标签 ── */
+.per-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.per-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: calc(9.9px * var(--app-text-scale, 1));
+  font-weight: 600;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--c-icon) 10%, transparent);
+  color: var(--c-icon);
+}
+
+.per-tag[data-tone="ok"] {
+  background: color-mix(in srgb, #2dd36f 14%, transparent);
+  color: #2ba85a;
+}
+
+.per-tag[data-tone="warn"] {
+  background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+  color: var(--c-danger);
+}
+
+/* ── 行尾数字输入框（跟随 .ui-input 的处理）── */
+.per-field-input {
+  flex-shrink: 0;
+  width: 84px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--c-input-border);
+  background: var(--c-input);
+  color: var(--c-text-title);
+  font-size: calc(12.6px * var(--app-text-scale, 1));
+  font-family: inherit;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.per-field-input:focus {
+  border-color: var(--c-icon-active);
+}
+
+/* ── 按钮组 ── */
+.per-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--ui-padding, 16px);
+}
+
+/* ── 空态 ── */
+.per-empty {
+  padding: 22px 16px;
+  text-align: center;
+  font-size: calc(11.7px * var(--app-text-scale, 1));
+  color: var(--c-icon);
+}
+
+/* ── 原始数据块（诊断用）── */
+.per-raw {
+  margin: 0;
+  max-height: 220px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-icon) 8%, transparent);
+  color: var(--c-text);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", "Noto Sans Mono", monospace;
+}
+
+/* ── 诊断流水 ── */
+.per-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 var(--ui-padding, 16px);
+}
+
+.per-log-item {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-icon) 6%, transparent);
+}
+
+.per-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.per-log-type {
+  font-size: calc(11.7px * var(--app-text-scale, 1));
+  font-weight: 600;
+  color: var(--c-text-title);
+}
+
+.per-log-time {
+  font-size: calc(9.9px * var(--app-text-scale, 1));
+  color: var(--c-icon);
+  font-variant-numeric: tabular-nums;
+}
+
+.per-log-payload {
+  margin-top: 4px;
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  color: var(--c-text);
+  word-break: break-word;
+}
+
+.per-log-outcome {
+  margin-top: 4px;
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 600;
+  color: #2ba85a;
+}
+
+.per-log-skipped {
+  opacity: 0.6;
+}

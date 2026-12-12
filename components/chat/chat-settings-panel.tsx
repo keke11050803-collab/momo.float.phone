@@ -683,6 +683,15 @@ export function ChatSettingsPanel({
             : item));
         setAvatarRevision(value => value + 1);
     };
+    // 动作描写开关：按角色存，聊天和语音通话共用。缺省关。
+    const allowActionDescription = character?.actionDescription === true;
+    const setAllowActionDescription = (enabled: boolean) => {
+        const latest = loadCharacters();
+        saveCharacters(latest.map(item => item.id === session.contactId
+            ? { ...item, actionDescription: enabled }
+            : item));
+        setAvatarRevision(value => value + 1);
+    };
 
     const handleAvatarInput = async (event: React.ChangeEvent<HTMLInputElement>, action: "own" | "character") => {
         const file = event.target.files?.[0];
@@ -1154,6 +1163,16 @@ export function ChatSettingsPanel({
                                 <span className="menu-desc">开启后不会修改角色卡、剧情及其他 APP 的头像</span>
                             </div>
                             <Toggle checked={characterChatAvatarOnly} onChange={setCharacterChatAvatarOnly} />
+                        </div>
+                    )}
+                    {!session.isGroup && (
+                        <div className="menu-item">
+                            <ChatInfoIcon icon={Sparkles} color={CONTENT_APP_ACCENTS.story} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">允许动作描写</span>
+                                <span className="menu-desc">开启后 TA 会写括号里的动作和神态；关闭则只说话。文字聊天和语音通话同时生效</span>
+                            </div>
+                            <Toggle checked={allowActionDescription} onChange={setAllowActionDescription} />
                         </div>
                     )}
                     <button className="menu-item" onClick={openSearchPanel}>

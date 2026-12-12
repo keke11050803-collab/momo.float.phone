@@ -1,0 +1,385 @@
+/* ────────────────────────────────────────────────
+   桌面小组件设置（components/widget/widget-settings.tsx）
+   ────────────────────────────────────────────────
+   整页只用 ws-* 类名，既没有 tailwind 兜底也没有内联 <style>，
+   之前在设置页里点进去就是一串裸标签：输入框、按钮、提示全按
+   浏览器默认长相堆在一起，预览区连边框都没有。
+   这里按设置页 .menu-* 的基准数值补齐，颜色一律走主题变量，
+   深色/浅色主题都能跟着变。
+   ──────────────────────────────────────────────── */
+
+.widget-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 28px;
+}
+
+/* ── 实时预览 ── */
+.ws-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border-radius: var(--ui-radius-panel, 18px);
+  background: var(--c-panel);
+  overflow: hidden;
+}
+
+.ws-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--c-text-title);
+  font-size: calc(12.6px * var(--app-text-scale, 1));
+  line-height: 1.4;
+}
+
+.ws-preview-head b {
+  font-weight: 600;
+}
+
+.ws-preview-head span {
+  color: var(--c-icon);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+.ws-preview-stage {
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 14px;
+  background:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.055) 25%, transparent 25%, transparent 75%, rgba(128, 128, 128, 0.055) 75%) 0 0 / 16px 16px,
+    linear-gradient(45deg, rgba(128, 128, 128, 0.055) 25%, transparent 25%, transparent 75%, rgba(128, 128, 128, 0.055) 75%) 8px 8px / 16px 16px,
+    var(--c-input);
+  overflow: hidden;
+}
+
+.ws-preview-frame {
+  display: block;
+  max-width: 100%;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.45);
+}
+
+.ws-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ws-diagnosis {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--c-input);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(10.5px * var(--app-text-scale, 1));
+  line-height: 1.7;
+  word-break: break-all;
+}
+
+.ws-diagnosis p {
+  margin: 0;
+  color: var(--c-text);
+}
+
+.ws-diagnosis p.is-ok {
+  color: #2f8a57;
+}
+
+.ws-diagnosis p.is-bad {
+  color: #c4493f;
+}
+
+/* ── 卡片 ── */
+.ws-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--ui-radius-panel, 18px);
+  background: var(--c-panel);
+  overflow: hidden;
+}
+
+.ws-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ws-card-title {
+  color: var(--c-text-title);
+  font-size: calc(12.6px * var(--app-text-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+
+.ws-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.ws-row-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.ws-row-text b {
+  display: block;
+  color: var(--c-text-title);
+  font-size: calc(13.2px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ws-row-text p {
+  margin: 2px 0 0;
+  color: var(--c-text);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  opacity: 0.78;
+}
+
+/* ── 字段 ── */
+.ws-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--c-icon);
+  font-size: calc(11.4px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ws-field input,
+.ws-field select,
+.ws-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--c-icon) 20%, transparent);
+  border-radius: 11px;
+  background: var(--c-input);
+  color: var(--c-text-title);
+  font-family: inherit;
+  font-size: calc(13.5px * var(--app-text-scale, 1));
+  line-height: 1.3;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ws-field input:focus,
+.ws-field select:focus,
+.ws-field textarea:focus {
+  border-color: var(--c-accent, #6688b5);
+}
+
+.ws-field input[type="color"] {
+  height: 38px;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.ws-field input[type="range"] {
+  padding: 0;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  accent-color: var(--c-accent, #6688b5);
+}
+
+/* appearance:none 会连原生下拉箭头一起干掉——这里自己画一个，别让用户猜能不能点。 */
+.ws-field select {
+  cursor: pointer;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a8f96' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 13px center;
+}
+
+.ws-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* ── 提示 / 警告 ── */
+.ws-hint {
+  margin: 0;
+  color: var(--c-text);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  line-height: 1.6;
+  opacity: 0.72;
+}
+
+.ws-warn {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(196, 73, 63, 0.1);
+  color: #c4493f;
+  font-size: calc(11px * var(--app-text-scale, 1));
+  line-height: 1.55;
+}
+
+.ws-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--c-text);
+  font-size: calc(11.4px * var(--app-text-scale, 1));
+  line-height: 1.5;
+}
+
+/* ── 按钮 ── */
+.ws-btn {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--c-accent, #6688b5);
+  color: #fff;
+  font-family: inherit;
+  font-size: calc(12.4px * var(--app-text-scale, 1));
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: opacity 150ms ease, transform 120ms ease;
+}
+
+.ws-btn:active {
+  transform: scale(0.97);
+}
+
+.ws-btn.ghost {
+  background: var(--c-input);
+  color: var(--c-text-title);
+  font-weight: 500;
+}
+
+.ws-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ws-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-accent, #6688b5);
+  font-family: inherit;
+  font-size: calc(11.6px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ws-link:active {
+  opacity: 0.6;
+}
+
+/* ── 模板编辑 ── */
+.ws-template {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--c-icon) 20%, transparent);
+  border-radius: 12px;
+  background: var(--c-input);
+  color: var(--c-text-title);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(11.2px * var(--app-text-scale, 1));
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+  tab-size: 2;
+}
+
+.ws-template:focus {
+  border-color: var(--c-accent, #6688b5);
+}
+
+.ws-template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ── 占位符折叠区 ── */
+.ws-more {
+  border-top: 1px solid color-mix(in srgb, var(--c-icon) 16%, transparent);
+  padding-top: 10px;
+}
+
+.ws-more > summary {
+  color: var(--c-icon);
+  font-size: calc(11.4px * var(--app-text-scale, 1));
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ws-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ws-more > summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 150ms ease;
+}
+
+.ws-more[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.ws-placeholders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ws-placeholder-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ws-placeholder-row code {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--c-input);
+  color: var(--c-text-title);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(10.4px * var(--app-text-scale, 1));
+  line-height: 1.5;
+}
+
+.ws-placeholder-row span {
+  min-width: 0;
+  color: var(--c-text);
+  font-size: calc(10.8px * var(--app-text-scale, 1));
+  line-height: 1.5;
+  opacity: 0.7;
+}

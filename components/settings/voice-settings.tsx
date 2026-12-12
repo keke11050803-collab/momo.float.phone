@@ -8,6 +8,7 @@ import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
 import { synthesizeSpeech } from "@/lib/tts-service";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { Toggle, Input } from "@/components/ui/form";
+import { isBinauralEnabled, setBinauralEnabled } from "@/lib/binaural";
 import { Alert } from "@/components/ui/feedback";
 
 const SUPPORTED_VOICE_PROVIDERS = new Set(["Minimax", "OpenAI", "FishAudio", "ElevenLabs"]);
@@ -258,6 +259,8 @@ export function VoiceSettings() {
     const [manualModelIds, setManualModelIds] = useState<Record<string, boolean>>({});
     const [manualVoiceIds, setManualVoiceIds] = useState<Record<string, boolean>>({});
     const [isLoaded, setIsLoaded] = useState(false);
+    const [binauralOn, setBinauralOn] = useState(false);
+    useEffect(() => { setBinauralOn(isBinauralEnabled()); }, []);
     const audioRef = useRef<HTMLAudioElement | null>(null);
 
     // Fetching states for Voices
@@ -631,6 +634,20 @@ export function VoiceSettings() {
         <div className="flex flex-col gap-6">
             <div className="flex items-center">
                 <h2 className="m-0 mx-2 ts-28 font-bold italic leading-none text-black">Voice API</h2>
+            </div>
+
+            <div className="ui-toggle-row">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="menu-label font-medium">语音条近场双耳</span>
+                    <span className="menu-desc">
+                        戴耳机才听得出来：假人头近场录音，声音会贴着左耳、右耳、脑后走。
+                        只作用于聊天里的语音条，首次朗读多等 1–2 秒，之后走缓存。
+                    </span>
+                </div>
+                <Toggle
+                    checked={binauralOn}
+                    onChange={(v) => { setBinauralOn(v); setBinauralEnabled(v); }}
+                />
             </div>
 
             {configs.length === 0 ? (

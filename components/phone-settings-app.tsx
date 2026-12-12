@@ -31,6 +31,7 @@ import { PerformanceDiagnostics } from "./settings/performance-diagnostics";
 import { RuntimeDiagnostics } from "./settings/runtime-diagnostics";
 import { ModuleDiagnostics } from "./settings/module-diagnostics";
 import { PushSchedulePanel } from "./settings/push-schedule-panel";
+import { LifeApiPanel } from "./settings/life-api-panel";
 import { ModerationCenter } from "./settings/moderation-center";
 import { AgentComputerSettings } from "./settings/agent-computer-settings";
 import { fetchIsAdmin } from "@/lib/moderation-client";
@@ -56,6 +57,7 @@ type SettingsPageProps = {
 type SubPage =
     | "main"
     | "api"
+    | "lifeApi"
     | "voice"
     | "imageGeneration"
     | "presets"
@@ -85,6 +87,7 @@ type SubPage =
 
 const SETTINGS_MENU = [
     { id: "api", icon: HardDrive, label: "API 设置", desc: "大模型接口", iconColor: BINDING_ACCENTS.api , glass: "api" },
+    { id: "lifeApi", icon: SlidersHorizontal, label: "生活现场接口", desc: "自动调用开关与角色白名单", iconColor: BINDING_ACCENTS.voice , glass: "" },
     { id: "voice", icon: Mic, label: "语音 API", desc: "语音合成", iconColor: BINDING_ACCENTS.voice , glass: "voice" },
     { id: "imageGeneration", icon: Image, label: "图像生成 API", desc: "模型、参考图与提示词", iconColor: CONTENT_APP_ACCENTS.moments , glass: "image-generation" },
     { id: "presets", icon: Fingerprint, label: "预设", desc: "角色预设", iconColor: BINDING_ACCENTS.preset , glass: "presets" },
@@ -336,6 +339,8 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
 
     const renderSubPage = () => {
         switch (currentPage) {
+            case "lifeApi":
+                return <LifeApiPanel />;
             case "api":
                 return <ApiSettings />;
             case "voice":
@@ -461,7 +466,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                         <CardGrid
                             label="API Config"
                             labelClassName="settings-menu-section-title"
-                            items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)}
+                            items={SETTINGS_MENU.filter(item => ["api", "lifeApi", "voice"].includes(item.id)).map(makeCardItem)}
                         />
                         <div className="settings-data-rules-section">
                             <h3 className="settings-menu-section-title">Data & Rules</h3>

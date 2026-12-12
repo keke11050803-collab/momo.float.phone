@@ -20,7 +20,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { BilingualTextBlock } from "./message-bubble";
+import { ACTION_NARRATION_SPLIT, BilingualTextBlock, splitActionNarration } from "./message-bubble";
 
 /** 长按判定时长，与 call-mini-window / 原生浮窗对齐 */
 const LONG_PRESS_MS = 480;
@@ -195,6 +195,10 @@ export function CallSubtitleItem({
         );
     }
 
+    // 角色字幕里单独成行的动描也拆出来，跟聊天页保持一致；用户的话整条不拆。
+    const segments = ACTION_NARRATION_SPLIT && role === "assistant" ? splitActionNarration(text) : [];
+    const hasAction = segments.some((segment) => segment.type === "action");
+
     // 菜单落点：贴着长按处，但不能超出视口（下缘不够就往上翻）
     const vw = typeof window !== "undefined" ? window.innerWidth : 360;
     const vh = typeof window !== "undefined" ? window.innerHeight : 640;
@@ -204,7 +208,7 @@ export function CallSubtitleItem({
     return (
         <>
             <div
-                className="call-subtitle"
+                className={`call-subtitle ${hasAction ? "call-subtitle-stacked" : ""}`}
                 data-role={role}
                 style={{ position: "relative", touchAction: canOpenMenu ? "pan-y" : undefined }}
                 onPointerDown={handlePointerDown}
@@ -213,12 +217,27 @@ export function CallSubtitleItem({
                 onPointerCancel={clearPress}
                 onContextMenu={(e) => { if (canOpenMenu) e.preventDefault(); }}
             >
-                <BilingualTextBlock
-                    text={text}
-                    mode="plain"
-                    className={bilingualClassName}
-                    defaultExpanded={defaultExpanded}
-                />
+                {hasAction ? segments.map((segment, index) => (
+                    segment.type === "action" ? (
+                        <div key={`action-${index}`} className="call-subtitle-action">{segment.text}</div>
+                    ) : (
+                        <div key={`speech-${index}`} className="call-subtitle-speech">
+                            <BilingualTextBlock
+                                text={segment.text}
+                                mode="plain"
+                                className={bilingualClassName}
+                                defaultExpanded={defaultExpanded}
+                            />
+                        </div>
+                    )
+                )) : (
+                    <BilingualTextBlock
+                        text={text}
+                        mode="plain"
+                        className={bilingualClassName}
+                        defaultExpanded={defaultExpanded}
+                    />
+                )}
                 {onReplay && (
                     <button
                         type="button"
