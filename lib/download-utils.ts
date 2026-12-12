@@ -8,6 +8,14 @@ export type DownloadFileOptions = {
     nativeShareOnly?: boolean;
     /** 壳内保存位置：图片进相册、语音进音乐库、文件/ZIP 进下载目录。 */
     destination?: "image" | "audio" | "file";
+    /** 写盘进度（仅原生通道回调，浏览器路径不会触发）。 */
+    onProgress?: (progress: { percent: number; note: string }) => void;
+};
+
+/** 保存结果：mode 说明真正走通的通道，message 是可以直接展示给用户的文案。 */
+export type DownloadResult = {
+    mode: "native-blob" | "native-chunk" | "native-base64" | "share" | "browser";
+    message: string;
 };
 
 /** android-shell 壳的 WebView UA 后缀标识（见 MainActivity.kt 的 userAgentString 拼接）。 */
@@ -28,6 +36,13 @@ type FloatShellBridge = {
     abortChunkedFile?: (token: string) => void;
     /** 原生剪贴板兜底 */
     copyText?: (text: string) => boolean;
+    /** blob 通道：壳先写应用缓存，再后台转存「下载」，成功/失败都有原生提示 */
+    beginBlob?: (name: string, mime: string, size: number, totalChunks: number) => string;
+    pushBlobChunk?: (index: number, base64Chunk: string) => void;
+    endBlob?: () => void;
+    failBlob?: (message: string) => void;
+    /** 壳版本号（诊断用） */
+    getVersion?: () => string;
 };
 
 function readFloatShellBridge(): FloatShellBridge | null {
@@ -91,36 +106,118 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     return btoa(binary);
 }
 
-/** 分块把 Blob 交给壳写盘；返回 false 表示当前 APK 不支持分块。 */
-async function saveBlobInChunks(blob: Blob, filename: string, bridge: FloatShellBridge): Promise<boolean> {
+/** 分块直写「下载」目录（旧版 APK 的通道）；失败一律抛错，不再静默返回 false。 */
+async function saveBlobInChunks(
+    blob: Blob,
+    filename: string,
+    bridge: FloatShellBridge,
+    onProgress?: DownloadFileOptions["onProgress"],
+): Promise<boolean> {
     if (blob.size <= 0) throw new Error("导出内容为空，未写入文件");
     if (!bridge.beginChunkedFile || !bridge.appendChunkedFile || !bridge.finishChunkedFile) return false;
-    const token = bridge.beginChunkedFile(filename);
-    if (!token) return false;
+    const token = bridge.beginChunkedFile(filename) || "";
+    if (!token) {
+        throw new Error("手机拒绝创建文件（可能是存储空间不足，或系统不允许写入「下载」目录）");
+    }
     try {
         let offset = 0;
-        let lastProgress = 0;
         while (offset < blob.size) {
             const end = Math.min(blob.size, offset + NATIVE_CHUNK_BYTES);
             const chunk = await blob.slice(offset, end).arrayBuffer();
             if (!bridge.appendChunkedFile(token, arrayBufferToBase64(chunk))) {
-                throw new Error("原生写入分块失败");
+                throw new Error("写入中断：手机侧没有接受这一块数据（可能是存储空间不足）");
             }
             offset = end;
-            const progress = blob.size > 8 * 1024 * 1024 ? Math.floor((offset / blob.size) * 100) : 0;
-            if (progress >= lastProgress + 25) {
-                lastProgress = progress;
-                emitDownloadNotice("info", `正在保存 ${filename}：${progress}%`);
-            }
+            onProgress?.({ percent: Math.floor((offset / blob.size) * 100), note: `正在写入手机：${formatMegabytes(offset)} / ${formatMegabytes(blob.size)}` });
+            // 每写几块就让出一次主线程，避免转圈动画被卡死。
+            await new Promise((resolve) => setTimeout(resolve, 0));
         }
-        return bridge.finishChunkedFile(token);
+        if (!bridge.finishChunkedFile(token)) {
+            throw new Error("文件没有完整落盘（手机侧收尾失败，请检查存储空间）");
+        }
+        onProgress?.({ percent: 100, note: "已写入手机" });
+        return true;
     } catch (error) {
         bridge.abortChunkedFile?.(token);
         throw error;
     }
 }
 
-async function downloadFileInternal(blob: Blob, filename: string, options: DownloadFileOptions = {}): Promise<void> {
+/** blob 通道的块大小：比直写小一半，单次 JS↔Java 字符串更轻。 */
+const NATIVE_BLOB_CHUNK_BYTES = 1024 * 1024;
+
+/**
+ * 首选通道：壳的 beginBlob → pushBlobChunk × N → endBlob。
+ * 好处是壳先写应用缓存（不受「下载」目录权限/MediaStore 失败影响），
+ * 再在后台线程转存到「下载」，成功和失败都有原生 Toast 提示。
+ */
+async function saveBlobViaNativeBlob(
+    blob: Blob,
+    filename: string,
+    bridge: FloatShellBridge,
+    onProgress?: DownloadFileOptions["onProgress"],
+): Promise<boolean> {
+    if (!bridge.beginBlob || !bridge.pushBlobChunk || !bridge.endBlob) return false;
+    if (blob.size <= 0) throw new Error("导出内容为空，未写入文件");
+    const mime = blob.type || "application/octet-stream";
+    const total = Math.max(1, Math.ceil(blob.size / NATIVE_BLOB_CHUNK_BYTES));
+    const started = bridge.beginBlob(filename, mime, blob.size, total);
+    if (started !== "ok") {
+        if (started === "unsupported") throw new Error("这台手机系统太老（安卓 9 以下），暂时存不了文件");
+        throw new Error("手机拒绝创建临时文件（可能是缓存空间不足）");
+    }
+    try {
+        for (let index = 0; index < total; index += 1) {
+            const start = index * NATIVE_BLOB_CHUNK_BYTES;
+            const end = Math.min(blob.size, start + NATIVE_BLOB_CHUNK_BYTES);
+            const chunk = await blob.slice(start, end).arrayBuffer();
+            bridge.pushBlobChunk(index, arrayBufferToBase64(chunk));
+            onProgress?.({ percent: Math.floor(((index + 1) / total) * 100), note: `正在交给手机：${formatMegabytes(end)} / ${formatMegabytes(blob.size)}` });
+            if (index % 4 === 3) await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        bridge.endBlob();
+        onProgress?.({ percent: 100, note: "已交给手机，正在转存到「下载」" });
+        return true;
+    } catch (error) {
+        try {
+            bridge.failBlob?.(error instanceof Error ? error.message : String(error));
+        } catch {
+            // 清理失败无阻碍
+        }
+        throw error;
+    }
+}
+
+function formatMegabytes(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)}GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+}
+
+/** 诊断：一句话描述当前容器到底是什么、能走哪条保存通道。 */
+export function describeSaveCapability(): string {
+    if (typeof window === "undefined" || typeof navigator === "undefined") return "未知环境";
+    const bridge = readFloatShellBridge();
+    if (!bridge) {
+        if (isAndroidBrowser()) return "安卓浏览器（不是 APK 壳）：系统可能拦掉下载";
+        if (isIOSBrowser()) return "iOS Safari：走系统分享面板";
+        return "电脑浏览器：直接下载";
+    }
+    let version = "未知";
+    try {
+        version = String(bridge.getVersion?.() ?? "未知");
+    } catch {
+        version = "读取失败";
+    }
+    const caps = [
+        bridge.beginBlob && bridge.pushBlobChunk && bridge.endBlob ? "直写✓" : "直写✗",
+        bridge.beginChunkedFile ? "分块✓" : "分块✗",
+        bridge.saveBase64File ? "整块✓" : "整块✗",
+    ].join(" · ");
+    return `原生壳 v${version} · ${caps}`;
+}
+
+async function downloadFileInternal(blob: Blob, filename: string, options: DownloadFileOptions = {}): Promise<DownloadResult> {
     const url = URL.createObjectURL(blob);
     const anchorDownload = () => {
         const a = document.createElement("a");
@@ -147,13 +244,12 @@ async function downloadFileInternal(blob: Blob, filename: string, options: Downl
                 await navigator.share({ files: [file] });
                 emitDownloadNotice("success", `已打开系统分享：${filename}`);
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                return;
+                return { mode: "share", message: `已打开系统分享：${filename}` };
             } catch (err) {
                 // User explicitly dismissed the share sheet → respect it, don't force a download.
                 if (err instanceof DOMException && err.name === "AbortError") {
-                    emitDownloadNotice("info", `已取消保存：${filename}`);
                     setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    return;
+                    throw new Error("已取消保存");
                 }
                 // Any other failure (webview without real file-share support, lost user
                 // activation, etc.) is surfaced to the caller on iOS instead of opening
@@ -161,11 +257,11 @@ async function downloadFileInternal(blob: Blob, filename: string, options: Downl
             }
         }
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        emitDownloadNotice("error", `${filename}：当前浏览器没有成功打开系统分享，请在 Safari 中重试，或导出轻量备份后再试。`);
-        return;
+        throw new Error(`${filename}：当前浏览器没有成功打开系统分享，请在 Safari 中重试，或导出轻量备份后再试`);
     }
 
-    // 壳环境中 blob: + a[download] 通常无法落盘，必须使用原生桥；失败时不再假装浏览器兜底成功。
+    // 壳环境中 blob: + a[download] 通常无法落盘，必须使用原生桥；失败时一律抛出真实原因，
+    // 让调用方（数据管理弹窗）把原因显示在屏幕上，而不是发一个没人监听的事件后假装成功。
     const shell = readFloatShellBridge();
     if (shell) {
         const destination = options.destination ?? "file";
@@ -173,65 +269,85 @@ async function downloadFileInternal(blob: Blob, filename: string, options: Downl
             ? `已保存到相册（Pictures/小手机）：${filename}`
             : destination === "audio"
                 ? `已保存到音乐库（Music/小手机）：${filename}`
-                : `已保存到系统下载目录：${filename}`;
-        if (destination !== "file" && shell.saveBase64Media) {
-            try {
-                if (blob.size > 12 * 1024 * 1024) {
-                    emitDownloadNotice("error", `${filename} 保存失败：文件超过 12MB，无法直接写入相册/音乐库。`);
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    return;
-                }
-                const base64 = await blobToBase64(blob);
-                if (shell.saveBase64Media(filename, base64, destination)) {
-                    emitDownloadNotice("success", savedNotice);
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    return;
-                }
-                emitDownloadNotice("error", `${filename} 保存失败：Android 原生保存接口返回失败，请检查存储空间和文件权限。`);
-            } catch (error) {
-                emitDownloadNotice("error", `${filename} 保存失败：${error instanceof Error ? error.message : "读取或写入文件时发生错误"}`);
-            }
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            return;
-        }
-        if (!shell.saveBase64File) {
-            emitDownloadNotice("error", `${filename} 保存失败：当前 APK 没有文件保存能力，请更新到包含下载桥的版本。`);
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            return;
-        }
+                : `已保存到手机「下载」目录：${filename}`;
         try {
-            // 优先分块：备份动辄几百 MB，整块 base64 会直接把 WebView 堆撑爆。
-            if (await saveBlobInChunks(blob, filename, shell)) {
+            // 相册 / 音乐库：体积小，且希望系统图库立刻能看到。
+            if (destination !== "file" && shell.saveBase64Media) {
+                if (blob.size > 12 * 1024 * 1024) {
+                    throw new Error(`${filename} 有 ${formatMegabytes(blob.size)}，超过 12MB，无法直接写入相册/音乐库`);
+                }
+                if (!shell.saveBase64Media(filename, await blobToBase64(blob), destination)) {
+                    throw new Error(`${filename} 保存失败：系统拒绝写入，请检查存储空间`);
+                }
                 emitDownloadNotice("success", savedNotice);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                return;
+                return { mode: "native-base64", message: savedNotice };
             }
-            if (blob.size > 8 * 1024 * 1024) {
-                emitDownloadNotice("error", `${filename} 保存失败：当前 APK 不支持大文件分块写入，请更新 APK 后重试。`);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                return;
+
+            // 首选：壳的 blob 通道 —— 先写应用缓存，再后台转存「下载」，成功/失败都有原生提示。
+            let blobError: string | null = null;
+            if (shell.beginBlob && shell.pushBlobChunk && shell.endBlob) {
+                try {
+                    if (await saveBlobViaNativeBlob(blob, filename, shell, options.onProgress)) {
+                        const message = `已交给手机保存：${filename}。转存完成后系统会提示「已保存到下载」。`;
+                        emitDownloadNotice("success", message);
+                        return { mode: "native-blob", message };
+                    }
+                } catch (error) {
+                    blobError = error instanceof Error ? error.message : String(error);
+                }
             }
-            const base64 = await blobToBase64(blob);
-            if (shell.saveBase64File(filename, base64)) {
-                emitDownloadNotice("success", savedNotice);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                return;
+
+            // 次选：分块直写「下载」目录（旧版 APK 的通道）。
+            let chunkError: string | null = null;
+            if (shell.beginChunkedFile && shell.appendChunkedFile && shell.finishChunkedFile) {
+                try {
+                    await saveBlobInChunks(blob, filename, shell, options.onProgress);
+                    emitDownloadNotice("success", savedNotice);
+                    return { mode: "native-chunk", message: savedNotice };
+                } catch (error) {
+                    chunkError = error instanceof Error ? error.message : String(error);
+                }
             }
-            emitDownloadNotice("error", `${filename} 保存失败：Android 原生保存接口返回失败，请检查存储空间和文件权限。`);
-        } catch (error) {
-            emitDownloadNotice("error", `${filename} 保存失败：${error instanceof Error ? error.message : "读取或写入文件时发生错误"}`);
+
+            // 兜底：整块 base64，仅限小文件。
+            if (shell.saveBase64File && blob.size <= 8 * 1024 * 1024) {
+                try {
+                    if (shell.saveBase64File(filename, await blobToBase64(blob))) {
+                        emitDownloadNotice("success", savedNotice);
+                        return { mode: "native-base64", message: savedNotice };
+                    }
+                } catch {
+                    // 三条通道全灭时统一报在后面
+                }
+            }
+
+            let version = "未知";
+            try {
+                version = String(shell.getVersion?.() ?? "未知");
+            } catch {
+                version = "读取失败";
+            }
+            const reasons = [
+                blobError ? `直写通道：${blobError}` : "",
+                chunkError ? `分块通道：${chunkError}` : "",
+            ].filter(Boolean);
+            if (reasons.length > 0) {
+                throw new Error(`保存到手机失败（壳 v${version}）—— ${reasons.join("；")}`);
+            }
+            throw new Error(`当前 APK（v${version}）没有可用的保存通道，请安装最新版 APK 后重试`);
+        } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
         }
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        return;
     }
 
     try {
         anchorDownload();
         // 浏览器无法确认最终落盘，因此提示为已触发，不虚报成功。
-        emitDownloadNotice("info", `已触发浏览器下载：${filename}。如果下载列表没有记录，请检查浏览器下载权限后重试。`);
+        const message = `已触发浏览器下载：${filename}。如果下载列表没有记录，请检查浏览器下载权限后重试。`;
+        emitDownloadNotice("info", message);
+        return { mode: "browser", message };
     } catch (error) {
-        emitDownloadNotice("error", `${filename} 下载启动失败：${error instanceof Error ? error.message : "浏览器拒绝了下载请求"}`);
-        throw error;
+        throw new Error(`${filename} 下载启动失败：${error instanceof Error ? error.message : "浏览器拒绝了下载请求"}`);
     } finally {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
@@ -241,9 +357,9 @@ async function downloadFileInternal(blob: Blob, filename: string, options: Downl
  * 下载统一入口：即使调用方吞掉 Promise rejection，也先向全局 UI 发出可见错误。
  * 浏览器无法确认用户是否真的保存成功，因此成功提示使用“已发起/已交给系统”，不虚报落盘。
  */
-export async function downloadFile(blob: Blob, filename: string, options: DownloadFileOptions = {}): Promise<void> {
+export async function downloadFile(blob: Blob, filename: string, options: DownloadFileOptions = {}): Promise<DownloadResult> {
     try {
-        await downloadFileInternal(blob, filename, options);
+        return await downloadFileInternal(blob, filename, options);
     } catch (error) {
         const reason = error instanceof Error ? error.message : "未知错误";
         emitDownloadNotice("error", `${filename} 下载失败：${reason}`);

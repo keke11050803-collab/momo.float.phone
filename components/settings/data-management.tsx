@@ -62,7 +62,7 @@ import {
   type MediaMaintenanceState,
 } from "@/lib/media-maintenance";
 import { clearStorageCategory, scanStorageSpace, type StorageCategoryId, type StorageCategoryStat } from "@/lib/storage-space";
-import { isAndroidBrowser, isIOSBrowser } from "@/lib/download-utils";
+import { describeSaveCapability, isAndroidBrowser, isIOSBrowser } from "@/lib/download-utils";
 import type { BackupManifest, DataModuleId, DataSnapshot, ImportResult, ModuleStats } from "@/lib/data-management/types";
 
 type PendingImport = {
@@ -293,6 +293,9 @@ export function DataManagement({ onNotice }: DataManagementProps) {
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [pendingExport, setPendingExport] = useState<PendingExport | null>(null);
   const [exportSaving, setExportSaving] = useState(false);
+  /** 写盘进度与错误：必须显示在弹窗里，不能只靠一闪而过的提示。 */
+  const [exportProgress, setExportProgress] = useState<{ percent: number; note: string } | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
   const [restartNotice, setRestartNotice] = useState<RestartNotice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -473,6 +476,8 @@ export function DataManagement({ onNotice }: DataManagementProps) {
     // 否则用户会带着一个"看起来成功、实际缺整库"的备份走（用户实报踩坑）
     const warnNote = warnings.length > 0 ? `⚠️ ${warnings.join("；")}` : "";
     if (isIOSBrowser() || isAndroidBrowser()) {
+      setExportError(null);
+      setExportProgress(null);
       setPendingExport({ blob, manifest });
       return `备份文件已生成：${manifest.modules.length} 个模块，${formatBytes(manifest.totalBytes)}${note}。请点“保存备份文件”。${warnNote}`;
     }
@@ -483,13 +488,20 @@ export function DataManagement({ onNotice }: DataManagementProps) {
   const savePendingExport = async () => {
     if (!pendingExport || exportSaving) return;
     setExportSaving(true);
+    setExportError(null);
+    setExportProgress({ percent: 0, note: "准备写入手机…" });
     try {
       const useNativeShare = isIOSBrowser();
-      await downloadBackupBlob(pendingExport.blob, pendingExport.manifest, useNativeShare ? { nativeShareOnly: true } : { disableNativeShare: true });
+      const result = await downloadBackupBlob(pendingExport.blob, pendingExport.manifest, useNativeShare
+        ? { nativeShareOnly: true }
+        : { disableNativeShare: true, onProgress: (progress) => setExportProgress(progress) });
       setPendingExport(null);
-      onNotice?.(useNativeShare ? "已打开系统分享，请选择“存储到文件”。" : "已开始下载备份文件。");
+      setExportProgress(null);
+      onNotice?.(result.message || (useNativeShare ? "已打开系统分享，请选择“存储到文件”。" : "已开始下载备份文件。"));
     } catch (error) {
-      onNotice?.(error instanceof Error ? error.message : "无法打开系统分享，请稍后再试。");
+      // 不再无条件提示“已开始下载”：失败就把真实原因留在弹窗里，方便用户截图反馈。
+      setExportError(error instanceof Error ? error.message : "保存失败，请稍后再试。");
+      setExportProgress(null);
     } finally {
       setExportSaving(false);
     }
@@ -1033,6 +1045,20 @@ export function DataManagement({ onNotice }: DataManagementProps) {
                   ? "iOS 需要从系统分享面板保存备份文件。请点击下方按钮，然后选择“存储到文件”。"
                   : "备份文件已准备好。请点击下方按钮下载文件。"}
               </p>
+              {(exportSaving || exportProgress) && (
+                <div style={{ marginTop: 12 }}>
+                  <div style={{ height: 6, borderRadius: 99, background: "rgba(128,128,128,.22)", overflow: "hidden" }}>
+                    <div style={{ width: `${Math.max(3, Math.min(100, exportProgress?.percent ?? 0))}%`, height: "100%", background: "var(--accent, #4f8cff)", transition: "width .2s linear" }} />
+                  </div>
+                  <div style={{ marginTop: 6, fontSize: 12, opacity: .75 }}>{exportProgress?.note || "准备写入手机…"}</div>
+                </div>
+              )}
+              {exportError && (
+                <div style={{ marginTop: 12, padding: "10px 12px", borderRadius: 10, background: "rgba(220,38,38,.10)", border: "1px solid rgba(220,38,38,.35)", fontSize: 12, lineHeight: 1.6, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  保存失败：{exportError}
+                </div>
+              )}
+              <div style={{ marginTop: 10, fontSize: 11, opacity: .5, overflowWrap: "anywhere" }}>{describeSaveCapability()}</div>
             </div>
             <div className="modal-footer" data-ui="modal-footer" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <button type="button" className="ui-btn ui-btn-primary" style={{ width: "100%", whiteSpace: "nowrap" }} onClick={() => void savePendingExport()} disabled={exportSaving}>
@@ -1040,7 +1066,7 @@ export function DataManagement({ onNotice }: DataManagementProps) {
                   ? <><Loader2 size={16} className="animate-spin" /> {isIOSBrowser() ? "打开中…" : "下载中…"}</>
                   : isIOSBrowser()
                     ? <><Share2 size={16} /> 分享/保存文件</>
-                    : <><Download size={16} /> 下载备份文件</>}
+                    : <><Download size={16} /> {exportProgress ? `下载备份文件（${exportProgress.percent}%）` : "下载备份文件"}</>}
               </button>
               <button type="button" className="ui-btn ui-btn-outline" style={{ width: "100%", whiteSpace: "nowrap" }} onClick={() => setPendingExport(null)} disabled={exportSaving}>取消</button>
             </div>
