@@ -370,7 +370,14 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }
         }
-        if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
+        if (granted.isEmpty()) request.deny() else {
+            request.grant(granted.toTypedArray())
+            // 麦克风刚被允许：给已在跑的通话浮窗服务补挂 microphone 前台类型。
+            // 不补的话，App 一退到后台（浮窗状态）WebView 就再也开不了麦。
+            if (granted.any { it == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE }) {
+                CallOverlayService.promoteMicForeground(this)
+            }
+        }
     }
 
     private fun webResourcePermissions(resource: String): List<String> = when (resource) {
@@ -1343,7 +1350,13 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
                 val missing = supported.flatMap { webResourcePermissions(it) }
                     .distinct()
                     .filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
-                if (missing.isEmpty()) { request.grant(supported.toTypedArray()); return }
+                if (missing.isEmpty()) {
+                    request.grant(supported.toTypedArray())
+                    if (supported.any { it == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE }) {
+                        CallOverlayService.promoteMicForeground(this@MainActivity)
+                    }
+                    return
+                }
                 if (pendingWebPermissionRequest != null) { request.deny(); return }
                 pendingWebPermissionRequest = request
                 webPermissionLauncher.launch(missing.toTypedArray())

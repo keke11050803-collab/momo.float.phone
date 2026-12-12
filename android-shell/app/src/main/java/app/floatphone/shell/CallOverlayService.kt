@@ -8,6 +8,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -278,6 +279,19 @@ class CallOverlayService : Service() {
         }
 
         /**
+         * 麦克风权限刚被允许时，给已经在跑的通话前台服务补挂 microphone 类型。
+         *
+         * 通话接通那一刻若还没授权，服务只挂了 mediaPlayback；等用户按下麦克风、
+         * 系统权限弹窗点了「允许」，就必须立刻升级类型，否则接下来切到后台
+         * （浮窗状态）麦克风就又被系统掐掉。没在通话时什么也不做。
+         */
+        fun promoteMicForeground(context: Context) {
+            val instance = liveInstance ?: return
+            if (instance.micTypeAttached) return
+            instance.main.post { runCatching { instance.attachForeground() } }
+        }
+
+        /**
          * 显示浮窗（App 刚切到后台时调用）。
          *
          * 注意这里用 startService 而不是 startForegroundService：服务在通话接通时
@@ -447,7 +461,7 @@ class CallOverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        attachForeground()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -581,6 +595,41 @@ class CallOverlayService : Service() {
     }
 
     private fun buildNotification(): android.app.Notification = buildOverlayNotification()
+
+    /** 是否已把 microphone 类型挂到前台服务上（没挂上，切后台就开不了麦）。 */
+    @Volatile
+    private var micTypeAttached = false
+
+    /**
+     * 把服务提到前台。
+     *
+     * 除 mediaPlayback 外，拿到 RECORD_AUDIO 时再叠加 microphone 类型：
+     * Android 11+ 只在「带 microphone 类型的前台服务」运行时才允许后台开麦，
+     * 否则 WebView 的 getUserMedia 直接 NotAllowedError——系统设置里麦克风权限
+     * 开成「始终允许」也一样。通话浮窗就是后台状态，用户在浮窗里、或把 App
+     * 切走后再按网页上的麦克风，卡的就是这一层。
+     */
+    private fun attachForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification)
+            return
+        }
+        val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (runCatching { startForeground(NOTIF_ID, notification, types) }.isSuccess) {
+                micTypeAttached = true
+                return
+            }
+            // 通话进行到一半才发现权限、此时又恰好不在前台时，系统会拒绝
+            // 追加 microphone 类型；退回纯 mediaPlayback，让通知栏别断档。
+        }
+        runCatching { startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) }
+        micTypeAttached = false
+    }
 
     private fun buildOverlayNotification(): android.app.Notification {
         val back = PendingIntent.getActivity(

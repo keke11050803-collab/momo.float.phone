@@ -44,8 +44,9 @@ android {
         // 1.0.30：整包换壳，并补回「导出备份」落盘（blob: 分块抓回写「下载」）；去掉调试用 HarnessAgent。
         // 1.0.31：延时截屏（先切到别的 App 再截），排队标志挡住重复点击。
         // 1.0.32：通话浮窗快捷条加「按住说话」（系统语音识别，松手直接发）。
-        versionCode 31
-        versionName "1.0.32"
+        // 1.0.33：通话前台服务补挂 microphone 类型，浮窗/后台状态下也能开麦。
+        versionCode 32
+        versionName "1.0.33"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 
