@@ -431,13 +431,21 @@ function mixNorm(i0: number, f: number): number {
     return knot[k] + (knot[k + 1] - knot[k]) * t;
 }
 
-/** tanh 软限幅：超过 ±1 的地方平滑压住，比硬削波少很多毛刺 */
+/**
+ * tanh 软限幅。
+ * 关键：WaveShaper 的输入域就是 [-1,1]，而这条链的实际峰值能到 2.6（满刻度语音 × 双耳 IR）。
+ * 旧曲线在 ±1 处就是端点，超出部分被钳在半平线上——那就是削波，听感就是「炸 / 毛刺」。
+ * 所以前面先进一个 1/SOFT_DRIVE 的衰减，把 ±3.2 塞进 [-1,1]；曲线斜率取 SOFT_DRIVE，
+ * 小信号回到原电平（听得见），大峰则平滑压到 1.0 以内（不炸）。
+ */
+const SOFT_DRIVE = 3.2;
 function makeSoftClipCurve(): Float32Array {
     const n = 2048;
     const curve = new Float32Array(n);
+    const norm = Math.tanh(SOFT_DRIVE);
     for (let i = 0; i < n; i++) {
         const x = (i / (n - 1)) * 2 - 1;
-        curve[i] = Math.tanh(1.25 * x) / Math.tanh(1.25);
+        curve[i] = Math.tanh(SOFT_DRIVE * x) / norm;
     }
     return curve;
 }
@@ -497,8 +505,11 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
     const softClip = ctx.createWaveShaper();
     softClip.curve = makeSoftClipCurve();
     softClip.oversample = "2x";
+    // 见 makeSoftClipCurve：先衰减 1/3.2 再进曲线，才不会在 ±1 处被钳死
+    const preClip = ctx.createGain();
+    preClip.gain.value = 1 / SOFT_DRIVE;
 
-    const nodes: AudioNode[] = [mono, sum, shadow, proxBass, proxAir, distanceFilter, limiter, softClip];
+    const nodes: AudioNode[] = [mono, sum, shadow, proxBass, proxAir, distanceFilter, limiter, preClip, softClip];
     const slotGains: GainNode[] = [];
     for (const ir of irs) {
         const cl = ctx.createConvolver();
@@ -525,7 +536,8 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
     proxBass.connect(proxAir);
     proxAir.connect(distanceFilter);
     distanceFilter.connect(limiter);
-    limiter.connect(softClip);
+    limiter.connect(preClip);
+    preClip.connect(softClip);
 
     return {
         input: mono,
@@ -631,6 +643,9 @@ export type BinauralChain = { input: AudioNode; output: AudioNode };
  */
 export function createBinauralChain(ctx: AudioContext, ir: Ir): BinauralChain {
     const mono = ctx.createChannelMerger(1);
+    // 降级路径也留头寸：IR 峰值增益约 1.75，不衰减的话满刻度语音直接硬削
+    const trim = ctx.createGain();
+    trim.gain.value = 0.5;
     const convL = ctx.createConvolver();
     // 顺序要紧：normalize 必须在 buffer 赋值前设，否则不生效——默认 true 会
     // 按 IR 能量归一，实测把音量削掉三十多 dB（声音几乎没了）。
@@ -640,8 +655,9 @@ export function createBinauralChain(ctx: AudioContext, ir: Ir): BinauralChain {
     convR.normalize = false;
     convR.buffer = ir.r;
     const out = ctx.createChannelMerger(2);
-    mono.connect(convL);
-    mono.connect(convR);
+    mono.connect(trim);
+    trim.connect(convL);
+    trim.connect(convR);
     convL.connect(out, 0, 0);
     convR.connect(out, 0, 1);
     return { input: mono, output: out };
