@@ -2131,6 +2131,13 @@ export async function buildChatPromptMessages(
         && !isOfflineMode && resolvedAppId === "chat" && !promptProfile && !options.followUpCount
         ? findCoverRequest(history, session.id) : undefined;
     if (coverRequest) llmMessages.push({ role: "system", content: coverRequestPrompt(coverRequest) });
+    if (resolvedAppId === "chat" && !isOfflineMode && !options?.isolatedPromptContext && !effectiveAppTags?.includes("voice")) {
+        llmMessages.push({ role: "system", content: [
+            "当你在聊天室发送语音条时，可按情境控制空间位置。格式为 [语音条@左后方远处→突然左耳贴近:实际说出口的台词]。",
+            "可用前后左右、左前方、左后方、右前方、右后方或0至360度。距离可用贴近、身旁、远处或0.3米、2米。箭头按顺序移动，突然表示快速靠近后停住。",
+            "位置写在@后，台词写在冒号后。动作旁白放在语音条外，不要把动作写成需要朗读的台词。无需每次发语音或刻意走位，按角色和情境自然使用。",
+        ].join("\n") });
+    }
     // ── 语音通话专用：放宽长度 ────────────────────────────────
     // 文字聊天的「大部分1-4句话」保持原样（那是微信体的节奏），但语音通话里
     // 一句话太短听起来干巴巴，所以只在带 voice 标签的请求里放宽。
@@ -2149,8 +2156,8 @@ export async function buildChatPromptMessages(
             role: "system",
             content: [
                 "这通电话是立体声的：声音能真的在对方耳边移动。",
-                "只要你确实凑到对方左边/右边、绕到背后或退到面前，就在那一段内容最前面写位置标记：@左耳 / @右耳 / @脑后 / @面前。",
-                "要连着走几个点就用箭头串起来：@左耳→脑后→右耳。贴到耳边或退开，就在位置后面接 贴近 / 退开，例如 @面前贴近。",
+                "只要你确实凑到对方左边/右边、绕到背后或退到面前，就在那一段内容最前面写位置标记：@左耳 / @右耳 / @脑后 / @面前，也支持 @左前方 / @左后方 / @右前方 / @右后方 或 @135度。",
+                "要连着走几个点就用箭头串起来：@左耳→脑后→右耳。贴到耳边或退开，就在位置后面接 贴近 / 退开，例如 @左后方远处→突然左耳贴近，先在远处再快速靠近耳边。距离也可写 0.3米 或 2米；位置标记只控制播放，不是要朗读的台词。",
                 "标记是给播放器看的指令，对方听不到也不会看到；不用解释它，也不用每句都写——人没动就别加。",
             ].join("\n"),
         });

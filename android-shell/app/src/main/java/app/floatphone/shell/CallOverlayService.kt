@@ -293,6 +293,17 @@ class CallOverlayService : Service() {
          * 只写进输入框，不自动发送：转写难免有错字，用户得看一眼、改一改再发。
          * 返回 false 表示当前没有活着的浮窗实例（通话已结束）。
          */
+        fun fillReplyError(message: String): Boolean {
+            val instance = liveInstance ?: return false
+            instance.main.post {
+                instance.micAwaitReply = false
+                instance.main.removeCallbacks(instance.micReplyTimeout)
+                instance.replyMic?.text = "🎙"
+                instance.toast(message.take(240))
+            }
+            return true
+        }
+
         fun fillReplyDraft(text: String): Boolean {
             val instance = liveInstance ?: return false
             instance.main.post { instance.applyReplyDraft(text) }
@@ -1127,7 +1138,7 @@ class CallOverlayService : Service() {
         }
 
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val barHeight = dp(56)
+        val barHeight = dp(48)
         val screenH = resources.displayMetrics.heightPixels
         val screenW = resources.displayMetrics.widthPixels
         replyBarX = prefs.getInt("reply_x", 0)
@@ -1139,12 +1150,13 @@ class CallOverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // 底色由 paintReplyTheme 按当前配色刷上，这里不写死，免得第一帧闪默认色
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(10), dp(4), dp(6), dp(4))
         }
         replyInput = EditText(this).apply {
             hint = "说点什么…"
             textSize = 14f
-            maxLines = 1
+            setSingleLine(true)
+            setPadding(dp(2), 0, dp(6), 0)
             background = null
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, actionId, _ ->
@@ -1165,8 +1177,9 @@ class CallOverlayService : Service() {
         // 「按住说话」：浮窗被拖到别处时懒得打字，按住说、松手交给网页转写。
         // 用触摸事件而不是点击事件：ACTION_DOWN 开始录音、ACTION_UP 停下并把音频上行。
         val mic = Button(this).apply {
-            text = "按住说话"
-            textSize = 12f
+            text = "🎙"
+            contentDescription = "按住说话，松开后识别并回填"
+            textSize = 18f
             minWidth = 0
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = null
@@ -1199,18 +1212,9 @@ class CallOverlayService : Service() {
             setOnClickListener { removeReplyBar() }
         }
         bar.addView(replyInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        bar.addView(mic, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
-        bar.addView(send, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
-        bar.addView(close, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
+        bar.addView(mic, LinearLayout.LayoutParams(dp(40), dp(40)))
+        bar.addView(send, LinearLayout.LayoutParams(dp(58), dp(40)).apply { marginStart = dp(4) })
+        bar.addView(close, LinearLayout.LayoutParams(dp(48), dp(40)))
         replyBar = bar
         replySend = send
         replyMic = mic
@@ -1224,7 +1228,7 @@ class CallOverlayService : Service() {
         // 要能打字，就不能带 FLAG_NOT_FOCUSABLE；
         // 带 FLAG_NOT_TOUCH_MODAL 则点到条外不会传给本窗口，别处照常可点。
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            screenW - dp(16),
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -1319,7 +1323,11 @@ class CallOverlayService : Service() {
     /** 给回复条刷上主题色。换主题时也会调它，所以分出来单独一个方法。 */
     private fun paintReplyTheme(theme: ReplyTheme) {
         val bar = replyBar ?: return
-        bar.setBackgroundColor(theme.bar)
+        bar.background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(theme.bar)
+        }
+        bar.elevation = dp(6).toFloat()
         replyInput?.setTextColor(theme.text)
         replyInput?.setHintTextColor(theme.hint)
         replySend?.setTextColor(theme.sendText)
@@ -1329,6 +1337,10 @@ class CallOverlayService : Service() {
         }
         // 按字段上色，别按 child 下标——加/减按钮时下标会错位
         replyMic?.setTextColor(theme.text)
+        replyMic?.background = GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(theme.accent)
+        }
         replyClose?.setTextColor(theme.muted)
     }
 
@@ -1365,7 +1377,7 @@ class CallOverlayService : Service() {
     private val micReplyTimeout = Runnable {
         if (!micAwaitReply) return@Runnable
         micAwaitReply = false
-        replyMic?.text = "按住说话"
+        replyMic?.text = "🎙"
         toast("识别没成功，再说一次")
     }
 
@@ -1407,7 +1419,7 @@ class CallOverlayService : Service() {
         micRecorder = recorder
         micFile = file
         micPressedAt = System.currentTimeMillis()
-        replyMic?.text = "松开识别"
+        replyMic?.text = "松开"
     }
 
     /** 松手：太短的当误触丢掉，够长的停下，把音频交给网页转写。 */
@@ -1418,7 +1430,7 @@ class CallOverlayService : Service() {
             toast("说话太短，按住多说一会儿")
             return
         }
-        replyMic?.text = "识别中…"
+        replyMic?.text = "…"
         micRecorder = null
         // 录得太短时 stop 会抛 RuntimeException，release 必须照做
         runCatching { recorder.stop() }
@@ -1430,7 +1442,7 @@ class CallOverlayService : Service() {
         }.getOrNull()
         runCatching { file?.delete() }
         if (bytes == null || bytes.isEmpty()) {
-            replyMic?.text = "按住说话"
+            replyMic?.text = "🎙"
             toast("没录到声音，再说一次")
             return
         }
@@ -1444,7 +1456,7 @@ class CallOverlayService : Service() {
                 .put("mime", "audio/mp4")
                 .put("callId", currentCallId),
         )
-        main.postDelayed(micReplyTimeout, 20_000L)
+        main.postDelayed(micReplyTimeout, 180_000L)
     }
 
     /** 拖动条身等打断场景：直接取消，不留 toast。 */
@@ -1461,14 +1473,14 @@ class CallOverlayService : Service() {
         }
         runCatching { micFile?.delete() }
         micFile = null
-        replyMic?.text = "按住说话"
+        replyMic?.text = "🎙"
     }
 
     /** 网页转写完成后的回填：只写进输入框，不自动发送。 */
     private fun applyReplyDraft(text: String) {
         micAwaitReply = false
         main.removeCallbacks(micReplyTimeout)
-        replyMic?.text = "按住说话"
+        replyMic?.text = "🎙"
         val input = replyInput ?: return
         val clean = text.trim()
         if (clean.isEmpty()) {

@@ -1,8 +1,9 @@
 // lib/tts-service.ts — 语音合成服务
 
+import { stripActionsForSpeech } from "./speech-text";
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
 import { loadVoiceConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
-import { createBinauralChain, createMorphChain, loadHrir, pickPlace, placeOfAngle, planCallRoute, type BinauralPlace, type CallNearHint, type RouteStep } from "./binaural-rt";
+import { createMorphChain, planCallRoute, type BinauralPlace, type CallNearHint, type RouteStep } from "./binaural-rt";
 
 export type VoiceApiConfigResolved = VoiceApiConfig;
 
@@ -39,6 +40,7 @@ export async function synthesizeSpeech(
     voiceConfig: VoiceApiConfig,
     options?: { emotion?: string },
 ): Promise<Blob | null> {
+    text = stripActionsForSpeech(text);
     if (!text.trim()) return null;
 
     const provider = voiceConfig.provider;
@@ -434,7 +436,7 @@ function playAudioBlobElement(blob: Blob): { promise: Promise<void>; abort: () =
  */
 export function playAudioBlob(
     blob: Blob,
-    opts?: { binaural?: boolean; route?: BinauralPlace[] | null; routeAngles?: number[] | null; near?: CallNearHint },
+    opts?: { binaural?: boolean; route?: BinauralPlace[] | null; routeAngles?: number[] | null; spatialRoute?: import("./spatial-route").SpatialPoint[]; near?: CallNearHint },
 ): { promise: Promise<void>; abort: () => void } {
     const ctx = getAudioContext();
     if (!ctx) return playAudioBlobElement(blob);
@@ -493,46 +495,47 @@ export function playAudioBlob(
                 // Route through a gain node so the in-app volume slider applies.
                 gain = ctx.createGain();
                 gain.gain.value = _ttsVolume;
-                let tail: AudioNode = source;
-                // 通话场景：本地 KU100 HRIR 卷积，零延迟双耳人声。
-                // 四路 IR 同时卷积 + 增益交叉淡化：声音会沿路线慢慢绕过人头，
-                // 而不是「每句换一个位置」地硬切；上一句停在哪儿，这一句从那儿接着走。
+                // A short boundary envelope prevents non-zero first/last samples
+                // from creating clicks. The interior samples and user volume stay unchanged.
+                const startAt = ctx.currentTime + 0.03;
+                const edge = ctx.createGain();
+                const fade = Math.min(0.005, audioBuffer.duration / 4);
+                edge.gain.setValueAtTime(0, startAt);
+                edge.gain.linearRampToValueAtTime(1, startAt + fade);
+                edge.gain.setValueAtTime(1, startAt + audioBuffer.duration - fade);
+                edge.gain.linearRampToValueAtTime(0, startAt + audioBuffer.duration);
+                source.connect(edge);
+                extra.push(edge);
+                let tail: AudioNode = edge;
+                // 通话与试听共用浏览器内置 HRTF，按路线更新三维声源位置。
                 if (opts?.binaural) {
                     // routeAngles：试听面板直接给角度（0–360），不经过四个名字；
                     // 有它就不用 planCallRoute，否则“钉住/自己挪”那套会把它盖掉。
-                    const plan: RouteStep[] = opts.routeAngles && opts.routeAngles.length
+                    const plan: RouteStep[] = opts.spatialRoute?.length ? opts.spatialRoute : opts.routeAngles && opts.routeAngles.length
                         ? opts.routeAngles
                         : planCallRoute(opts.route || []);
                     let tail2: AudioNode | null = null;
                     try {
                         const morph = await createMorphChain(ctx);
                         if (morph && !settled) {
-                            source.connect(morph.input);
+                            edge.connect(morph.input);
                             extra.push(morph.input, morph.output);
-                            morph.schedule(plan, opts.near ?? null, ctx.currentTime + 0.02, audioBuffer.duration);
+                            morph.schedule(plan, opts.near ?? null, startAt, audioBuffer.duration);
                             morphCleanup = morph.dispose;
                             tail2 = morph.output;
+                        } else if (morph) {
+                            morph.dispose();
                         }
                     } catch { }
-                    if (!tail2) {
-                        // 四路链搭不起来（IR 解码失败等）就退回单点卷积，别让通话没声
-                        const last = plan[plan.length - 1];
-                        const lastPlace = typeof last === "number" ? placeOfAngle(last) : (last || pickPlace());
-                        const ir = await loadHrir(ctx, lastPlace);
-                        if (ir && !settled) {
-                            const chain = createBinauralChain(ctx, ir);
-                            source.connect(chain.input);
-                            extra.push(chain.input, chain.output);
-                            tail2 = chain.output;
-                        }
-                    }
+                    if (settled) return;
+                    // If HRTF is unavailable, retain clean unprocessed playback.
                     if (tail2) tail = tail2;
                 }
                 tail.connect(gain);
                 gain.connect(ctx.destination);
                 _activeGain = gain;
                 source.onended = finalize;
-                source.start();
+                source.start(startAt);
             } catch {
                 // Web Audio 走不通（resume 被拒/解码失败等）时回落媒体元素播放：
                 // 宁可这一段绕过「iOS 归还麦克风」的优化，也不要静默无声——

@@ -292,10 +292,8 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
         onTranscript: (text) => {
             const clean = text.trim();
             if (!clean) return;
-            const accepted = onReply?.(clean);
-            if (accepted === false) return;
-            setShowReply(false);
-            setReplyText("");
+            setReplyText(clean);
+            setShowReply(true);
         },
     });
 

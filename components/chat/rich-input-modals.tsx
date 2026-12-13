@@ -2,7 +2,8 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { CallSttWarningDialog, hideCallSttWarningPermanently, isCallSttWarningHidden } from "./call-stt-warning-dialog";
-import { createSTTSession, isBrowserSpeechRecognitionSupported } from "@/lib/stt-service";
+import { createSTTSession } from "@/lib/stt-service";
+import { resolveCloudSttCandidates, transcribeAudioBlob } from "@/lib/stt-cloud";
 import { transcribeVoiceMessage } from "@/lib/stt-remote";
 
 // ── Photo Input Modal ─────────────────────────────
@@ -378,10 +379,9 @@ interface VoiceRecordModalProps {
     onClose: () => void;
 }
 
-export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
-    // 手机 WebView 没有 Web Speech API：改成「录一段 → 送服务端转写（ear /asr）」。
-    // 桌面 Chrome 仍走 Web Speech，边说边出字。两条路都能把语音条发出去。
-    const useCloudStt = useRef(!isBrowserSpeechRecognitionSupported()).current;
+export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordModalProps) {
+    // 录音后优先使用角色绑定的识别配置，再尝试原有服务端识别。
+    const useCloudStt = true;
     const [state, setState] = useState<"idle" | "recording" | "processing" | "done">("idle");
     const [inputMode, setInputMode] = useState<"voice" | "text">("voice");
     const [interim, setInterim] = useState("");
@@ -445,7 +445,19 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
         setState("processing");
         setInterim("识别中...");
         try {
-            const msg = await transcribeVoiceMessage(blob);
+            let msg: { label: string; hint: string } | undefined;
+            let lastError: unknown;
+            for (const candidate of resolveCloudSttCandidates(characterId)) {
+                try {
+                    const text = await transcribeAudioBlob(blob, candidate);
+                    if (text.trim()) { msg = { label: text.trim(), hint: "" }; break; }
+                } catch (error) { lastError = error; }
+                if (!aliveRef.current) return;
+            }
+            if (!msg) {
+                try { msg = await transcribeVoiceMessage(blob); }
+                catch (error) { throw lastError ?? error; }
+            }
             if (!aliveRef.current) return;
             setVoiceHint(msg.hint);
             if (msg.label || msg.hint) {
@@ -461,7 +473,7 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
             setState("idle");
             setInterim(e instanceof Error && e.message ? `${e.message}，也可以点右上角 Aa 打字` : "转写失败，也可以点右上角 Aa 打字");
         }
-    }, []);
+    }, [characterId]);
 
     const handleRecorded = useCallback((blob: Blob | null) => {
         if (!aliveRef.current) return;
@@ -536,9 +548,15 @@ export function VoiceRecordModal({ onSend, onClose }: VoiceRecordModalProps) {
         let stream: MediaStream;
         try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch {
+        } catch (error) {
             stt?.abort();
-            setInterim("麦克风打不开，检查一下权限再试");
+            const name = error instanceof DOMException ? error.name : "";
+            const reason = name === "NotAllowedError" ? "麦克风权限被拒绝，请检查系统麦克风总开关及小坊的麦克风权限"
+                : name === "NotFoundError" ? "系统未找到可用麦克风"
+                : name === "NotReadableError" ? "麦克风无法读取，可能被其他应用占用或系统音频设备异常"
+                : name === "SecurityError" ? "当前网页环境不允许访问麦克风"
+                : `打开麦克风失败${error instanceof Error ? `（${error.name}：${error.message}）` : ""}`;
+            setInterim(reason);
             if (!useCloudStt) showSttCompatibilityWarning();
             return;
         }

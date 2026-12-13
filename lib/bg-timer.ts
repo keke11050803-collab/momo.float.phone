@@ -1,96 +1,82 @@
-// lib/bg-timer.ts
-// Background-safe timers using a Web Worker heartbeat.
-// Falls back to native setInterval/setTimeout when Worker is unavailable.
-
+// Worker timers with native-shell heartbeat recovery for Android WebView.
+// Workers may also be suspended in the background. Native events flush due tasks.
 let worker: Worker | null = null;
-const callbacks = new Map<string, () => void>();
+type TimerTask = { callback: () => void; due: number; interval: number; nativeId?: ReturnType<typeof setTimeout> };
+const tasks = new Map<string, TimerTask>();
 let idCounter = 0;
-
+let listening = false;
+function runTask(id: string, timerFired = false): void {
+    const task = tasks.get(id);
+    if (!task || (!timerFired && Date.now() < task.due)) return;
+    if (task.interval > 0) task.due = Date.now() + task.interval;
+    else {
+        tasks.delete(id);
+        worker?.postMessage({ type: "stop", id });
+        if (task.nativeId !== undefined) clearInterval(task.nativeId);
+    }
+    try { task.callback(); } catch (error) { console.error("[bg-timer] callback failed", error); }
+}
+function onShellTick(event: Event): void {
+    if (event.type === "shell-call-overlay" && (event as CustomEvent).detail?.action !== "tick") return;
+    for (const id of Array.from(tasks.keys())) runTask(id);
+}
 function ensureWorker(): Worker | null {
-    if (worker) return worker;
-    if (typeof window === "undefined" || typeof Worker === "undefined") return null;
+    if (typeof window === "undefined") return null;
+    if (!listening) {
+        window.addEventListener("shell-bg-tick", onShellTick);
+        window.addEventListener("shell-call-overlay", onShellTick);
+        listening = true;
+    }
+    if (worker || typeof Worker === "undefined") return worker;
     try {
-        worker = new Worker("/timer-worker.js");
-        worker.onmessage = (e) => {
-            if (e.data.type === "tick") {
-                const cb = callbacks.get(e.data.id);
-                if (cb) cb();
+        const created = new Worker("/timer-worker.js");
+        worker = created;
+        created.onmessage = event => { if (event.data.type === "tick") runTask(event.data.id, true); };
+        created.onerror = () => {
+            if (worker !== created) return;
+            created.terminate(); worker = null;
+            for (const [id, task] of tasks) {
+                if (task.nativeId !== undefined) continue;
+                task.nativeId = setInterval(() => runTask(id), Math.max(10, task.interval || 100));
             }
         };
-        worker.onerror = () => { worker = null; };
-        return worker;
-    } catch {
-        return null;
-    }
+    } catch { worker = null; }
+    return worker;
 }
-
-/** setInterval that survives background tab throttling. Returns a stop function. */
-export function bgSetInterval(callback: () => void, ms: number): () => void {
+function schedule(callback: () => void, ms: number, repeat: boolean): () => void {
     const w = ensureWorker();
-    const id = `bgi_${++idCounter}`;
-
-    if (w) {
-        callbacks.set(id, callback);
-        w.postMessage({ type: "start-interval", id, ms });
-        return () => {
-            callbacks.delete(id);
-            w.postMessage({ type: "stop", id });
-        };
-    }
-
-    // Fallback: native setInterval
-    const nativeId = setInterval(callback, ms);
-    return () => clearInterval(nativeId);
+    const id = `bg_${++idCounter}`;
+    const delay = Math.max(1, ms);
+    const task: TimerTask = { callback, due: Date.now() + delay, interval: repeat ? delay : 0 };
+    tasks.set(id, task);
+    if (w) w.postMessage({ type: repeat ? "start-interval" : "start-timeout", id, ms: delay });
+    else task.nativeId = repeat
+        ? setInterval(() => runTask(id), delay)
+        : setTimeout(() => runTask(id, true), delay);
+    return () => {
+        tasks.delete(id);
+        w?.postMessage({ type: "stop", id });
+        if (task.nativeId !== undefined) clearInterval(task.nativeId);
+    };
 }
-
-/** setTimeout that survives background tab throttling. Returns a cancel function. */
-export function bgSetTimeout(callback: () => void, ms: number): () => void {
-    const w = ensureWorker();
-    const id = `bgt_${++idCounter}`;
-
-    if (w) {
-        callbacks.set(id, () => {
-            callbacks.delete(id); // auto-cleanup after one fire
-            callback();
-        });
-        w.postMessage({ type: "start-timeout", id, ms });
-        return () => {
-            callbacks.delete(id);
-            w.postMessage({ type: "stop", id });
-        };
-    }
-
-    // Fallback: native setTimeout
-    const nativeId = setTimeout(callback, ms);
-    return () => clearTimeout(nativeId);
-}
-
-/** Promise delay backed by the worker timer, with optional abort support. */
+export function bgSetInterval(callback: () => void, ms: number): () => void { return schedule(callback, ms, true); }
+export function bgSetTimeout(callback: () => void, ms: number): () => void { return schedule(callback, ms, false); }
 export function bgDelay(ms: number, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
-        }
-        let cancel: () => void = () => {};
-        const onAbort = () => {
-            cancel();
-            reject(new DOMException("Aborted", "AbortError"));
-        };
-        cancel = bgSetTimeout(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-        }, ms);
+        if (signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+        let cancel = () => {};
+        const onAbort = () => { cancel(); reject(new DOMException("Aborted", "AbortError")); };
+        cancel = bgSetTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
         signal?.addEventListener("abort", onAbort, { once: true });
     });
 }
-
-/** Clean up the worker (call on app teardown). */
 export function bgTimerCleanup(): void {
-    if (worker) {
-        worker.postMessage({ type: "stop-all" });
-        worker.terminate();
-        worker = null;
+    if (worker) { worker.postMessage({ type: "stop-all" }); worker.terminate(); worker = null; }
+    for (const task of tasks.values()) if (task.nativeId !== undefined) clearInterval(task.nativeId);
+    tasks.clear();
+    if (listening && typeof window !== "undefined") {
+        window.removeEventListener("shell-bg-tick", onShellTick);
+        window.removeEventListener("shell-call-overlay", onShellTick);
     }
-    callbacks.clear();
+    listening = false;
 }

@@ -19,6 +19,7 @@
  */
 
 import { isWithinPushQuietHours } from "../push-client";
+import { bgSetInterval } from "../bg-timer";
 import { processBridgeItem } from "../reality-bridge/engine";
 import { loadBridgeRules } from "../reality-bridge/storage";
 import type { BridgeItem } from "../reality-bridge/types";
@@ -54,7 +55,8 @@ import type { PerceptionCapability, PerceptionConfig, PerceptionSignal } from ".
 
 const HOUR_MS = 60 * 60 * 1000;
 
-let timer: number | null = null;
+let timer: (() => void) | null = null;
+let sampling = false;
 let unsubscribeForeground: (() => void) | null = null;
 let unsubscribeVisibility: (() => void) | null = null;
 let unsubscribeBridgeRules: (() => void) | null = null;
@@ -857,9 +859,14 @@ export async function startPerception(): Promise<void> {
     document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
-  const tick = () => { void sampleOnce(); };
+  const tick = () => {
+    if (sampling || !running) return;
+    sampling = true;
+    void sampleOnce().catch(error => console.warn("Perception sampling failed", error))
+      .finally(() => { sampling = false; });
+  };
   tick();
-  timer = window.setInterval(() => {
+  timer = bgSetInterval(() => {
     const config = loadPerceptionConfig();
     if (!config.enabled) return;
     tick();
@@ -878,7 +885,7 @@ function onVisibilityChange(): void {
 export function stopPerception(): void {
   running = false;
   if (timer != null) {
-    window.clearInterval(timer);
+    timer();
     timer = null;
   }
   if (unsubscribeForeground) {

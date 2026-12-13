@@ -12,10 +12,12 @@
 //   · 转写结果用 AndroidShell.setOverlayReplyDraft 回填输入框——只回填，不发送。
 
 import { resolveCloudSttCandidates, transcribeAudioBlob } from "@/lib/stt-cloud";
+import { transcribeVoiceBlob } from "@/lib/stt-remote";
 
 type ShellDictationBridge = {
     /** 把文字回填到浮窗回复条（空串 = 让原生提示「没听清」）。老壳没有这个方法。 */
     setOverlayReplyDraft?: (text: string) => boolean;
+    setOverlayReplyError?: (message: string) => boolean;
 };
 
 function shellBridge(): ShellDictationBridge | null {
@@ -60,9 +62,9 @@ export async function transcribeOverlayAudio(
     characterId?: string,
 ): Promise<string> {
     const candidates = resolveCloudSttCandidates(characterId, "chat");
-    if (candidates.length === 0) return "";
+    let lastError: unknown = null;
     const bytes = decodeBase64(base64);
-    if (!bytes || bytes.length === 0) return "";
+    if (!bytes || bytes.length === 0) throw new Error("浮窗录音数据无效，请重新录音");
     const blob = new Blob([bytes as unknown as BlobPart], { type: mime || "audio/mp4" });
     for (const config of candidates) {
         try {
@@ -70,6 +72,7 @@ export async function transcribeOverlayAudio(
             const trimmed = text.trim();
             if (trimmed) return trimmed;
         } catch (error) {
+            lastError = error;
             console.warn(
                 "[overlay-dictation] 识别失败，换下一条",
                 config.baseUrl,
@@ -77,5 +80,14 @@ export async function transcribeOverlayAudio(
             );
         }
     }
-    return "";
+    try { return await transcribeVoiceBlob(blob); }
+    catch (error) { throw lastError ?? error; }
+}
+
+export function submitOverlayReplyError(message: string): void {
+    const bridge = shellBridge();
+    try {
+        if (bridge?.setOverlayReplyError) bridge.setOverlayReplyError(message);
+        else submitOverlayReplyDraft("");
+    } catch { /* bridge unavailable after call ends */ }
 }

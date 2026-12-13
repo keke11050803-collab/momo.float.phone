@@ -20,6 +20,13 @@ object ShellBus {
     @Volatile
     var webView: WebView? = null
 
+    /**
+     * 宿主 Activity 是否在前台（MainActivity 的 onStart/onStop 维护）。
+     * 后台心跳据此决定要不要敲页面：前台时网页自己的定时器是活的，不用管。
+     */
+    @Volatile
+    var hostForeground: Boolean = true
+
     /** 网页还活着吗（WebView 未销毁）。原生据此决定是走浮窗交互还是退化成通知。 */
     fun isWebAlive(): Boolean = webView != null
 
@@ -37,5 +44,18 @@ object ShellBus {
         val detail = JSONObject(payload.toString()).put("action", action)
         val literal = JSONObject.quote(detail.toString())
         evalJs("window.dispatchEvent(new CustomEvent('shell-call-overlay',{detail:JSON.parse($literal)}))")
+    }
+
+    /**
+     * 向网页派发任意名字的 CustomEvent（不走通话浮窗那套 action 约定）。
+     *
+     * 目前只给后台心跳用：网页侧的「追发」靠每 3 秒一次的 JS 轮询，App 退到后台
+     * 后那些计时器会被系统冻结，于是浮窗挂着时角色不追发、点回 App 才刚开始生成。
+     * 原生线程不受冻结影响，每秒/每 3 秒敲一次页面就能把轮询带起来。
+     */
+    fun dispatchHostEvent(name: String, payload: JSONObject = JSONObject()) {
+        val literal = JSONObject.quote(payload.toString())
+        val quotedName = JSONObject.quote(name)
+        evalJs("window.dispatchEvent(new CustomEvent($quotedName,{detail:JSON.parse($literal)}))")
     }
 }

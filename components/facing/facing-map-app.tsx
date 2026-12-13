@@ -559,7 +559,7 @@ export function FacingMapApp({ character, characters, currentMeeting, initialPar
       {candidate && <><img className="fmap-candidate" src={candidate.url} alt="地图候选图" />
         {candidate.extension && page && <MapExpansionPreview page={page} source={candidate.url} extension={candidate.extension} />}
         <div className="facing-pair"><button type="button" className="facing-primary" disabled={!!busy} onClick={() => void saveImage()}>{candidate.uploaded ? "确认应用已有地图" : candidate.replacement ? "保存并替换所选图块" : "保存并加入地图"}</button>
-          <button type="button" className="facing-soft" disabled={!!busy} onClick={() => void run("下载原图", () => downloadFile(candidate.blob, "地图原图." + (candidate.blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png")))}>下载原图</button></div>
+          <button type="button" className="facing-soft" disabled={!!busy} onClick={() => void run("下载原图", async () => { await downloadFile(candidate.blob, "地图原图." + (candidate.blob.type.split("/")[1]?.replace("jpeg", "jpg") || "png")); })}>下载原图</button></div>
       </>}
       {error && <p className="facing-error" role="alert">{error}</p>}
       </fieldset>

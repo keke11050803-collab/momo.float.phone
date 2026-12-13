@@ -51,6 +51,7 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
     const recordingRef = useRef<ActiveCallRecording | null>(null);
     const startedAtRef = useRef(0);
     const startingRef = useRef(false);
+    const busyRef = useRef(false);
     const pressedRef = useRef(false);
     const mountedRef = useRef(true);
     const optionsRef = useRef(options);
@@ -67,13 +68,14 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
 
     const fail = useCallback((message: string) => {
         if (!mountedRef.current) return;
+        busyRef.current = false;
         setRecState("idle");
         setError(message);
         optionsRef.current.onError?.(message);
     }, []);
 
     const handlePress = useCallback(async () => {
-        if (startingRef.current || recordingRef.current) return;
+        if (startingRef.current || recordingRef.current || busyRef.current) return;
         if (!optionsRef.current.canStart()) return;
         pressedRef.current = true;
         setError("");
@@ -105,6 +107,7 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
             return;
         }
 
+        busyRef.current = true;
         setRecState("transcribing");
         optionsRef.current.onTranscribeStart?.();
         try {
@@ -139,6 +142,7 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
                 fail(lastError instanceof Error ? lastError.message : "没有识别到内容");
                 return;
             }
+            busyRef.current = false;
             setError("");
             optionsRef.current.onTranscript(text);
         } catch (e) {
@@ -161,7 +165,10 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
             },
             onPointerCancel: (e) => {
                 e.preventDefault();
-                void handleRelease();
+                pressedRef.current = false;
+                recordingRef.current?.cancel();
+                recordingRef.current = null;
+                fail("录音已取消");
             },
             onContextMenu: (e) => { e.preventDefault(); },
         },

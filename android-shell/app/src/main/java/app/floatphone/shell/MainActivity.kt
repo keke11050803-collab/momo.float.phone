@@ -358,15 +358,16 @@ class MainActivity : AppCompatActivity() {
     // 网页侧 getUserMedia（通话按住说话、语音条录音、视频通话摄像头）触发的
     // WebView 权限请求：先要系统运行时权限，拿到后再转授给页面。
     // 不实现 onPermissionRequest 时 WebView 会静默拒绝，页面永远拿不到麦克风。
-    private var pendingWebPermissionRequest: android.webkit.PermissionRequest? = null
+    private val pendingWebPermissionRequests = mutableListOf<android.webkit.PermissionRequest>()
 
     private val webPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        val request = pendingWebPermissionRequest ?: return@registerForActivityResult
-        pendingWebPermissionRequest = null
+        val requests = pendingWebPermissionRequests.toList()
+        pendingWebPermissionRequests.clear()
+        for (request in requests) {
         val granted = request.resources.filter { resource ->
-            webResourcePermissions(resource).all {
+            webResourcePermissions(resource).isNotEmpty() && webResourcePermissions(resource).all {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }
         }
@@ -377,6 +378,7 @@ class MainActivity : AppCompatActivity() {
             if (granted.any { it == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE }) {
                 CallOverlayService.promoteMicForeground(this)
             }
+        }
         }
     }
 
@@ -1357,9 +1359,13 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
                     }
                     return
                 }
-                if (pendingWebPermissionRequest != null) { request.deny(); return }
-                pendingWebPermissionRequest = request
-                webPermissionLauncher.launch(missing.toTypedArray())
+                val permissionDialogActive = pendingWebPermissionRequests.isNotEmpty()
+                pendingWebPermissionRequests.add(request)
+                if (!permissionDialogActive) webPermissionLauncher.launch(missing.toTypedArray())
+            }
+
+            override fun onPermissionRequestCanceled(request: android.webkit.PermissionRequest) {
+                pendingWebPermissionRequests.remove(request)
             }
 
             override fun onShowFileChooser(
@@ -1610,6 +1616,10 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
      */
     override fun onStop() {
         super.onStop()
+        ShellBus.hostForeground = false
+        // 后台心跳：网页计时器会被冻结，靠原生线程驱动追发轮询
+        // （Recovery 模式没有 WebView，不必白跑一个线程）
+        if (!recoveryBoot) ShellHeartbeat.start()
         if (!recoveryBoot) {
             runCatching { CallOverlayService.onHostBackground() }
             runCatching { CheckInService.onHostBackground(this) }
@@ -1619,6 +1629,8 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
 
     override fun onStart() {
         super.onStart()
+        ShellBus.hostForeground = true
+        if (!recoveryBoot) ShellHeartbeat.stop()
         if (!recoveryBoot) {
             runCatching { CallOverlayService.onHostForeground() }
             runCatching { CheckInService.onHostForeground(this) }
@@ -1631,7 +1643,10 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         // Recovery mode intentionally returns before creating a WebView. Keep its
         // lifecycle safe: touching a lateinit WebView here would crash the recovery UI.
         if (::webView.isInitialized) {
-            if (ShellBus.webView === webView) ShellBus.webView = null
+            if (ShellBus.webView === webView) {
+                ShellBus.webView = null
+                ShellHeartbeat.stop()
+            }
             runCatching { CookieManager.getInstance().flush() }
             runCatching { webView.stopLoading() }
             runCatching { webView.destroy() }
@@ -2951,6 +2966,10 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         @JavascriptInterface
         fun setOverlayReplyDraft(text: String): Boolean =
             runCatching { CallOverlayService.fillReplyDraft(text) }.getOrDefault(false)
+
+        @JavascriptInterface
+        fun setOverlayReplyError(message: String): Boolean =
+            runCatching { CallOverlayService.fillReplyError(message) }.getOrDefault(false)
 
         /** 读当前快捷回复条配色（网页侧「通话浮窗外观」用它回显预设与自定义项）。 */
         @JavascriptInterface

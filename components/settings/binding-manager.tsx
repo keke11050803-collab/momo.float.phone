@@ -1,4 +1,5 @@
 "use client";
+import { toCloudSttConfig } from "@/lib/stt-cloud";
 
 import { useState, useEffect, useContext, type CSSProperties } from "react";
 import {
@@ -112,12 +113,20 @@ const canBindRegexInApp = (appId: string | null | undefined): boolean => (
     Boolean(appId && (REGEX_BINDABLE_APP_IDS.includes(appId as ContentAppId) || isCustomAppBindingId(appId)))
 );
 
-/** 能当「语音转文字」用的方案：同一份 Key 必须真的能调 /audio/transcriptions。 */
-const isSttCapableVoiceConfig = (config: VoiceApiConfig): boolean => (
-    config.enableSTT !== false
-    && Boolean(config.apiKey?.trim())
-    && (config.provider === "OpenAI" || config.provider === "SiliconFlow")
-);
+/**
+ * 能当「语音转文字」用的方案：填了 Key、没被显式关掉识别就算候选。
+ * 以前死卡 provider === OpenAI/SiliconFlow，用户走中转（同一个 OpenAI 协议、
+ * 自建地址）时整条配置被静默筛掉，列表空着还写「请先创建」，等于把人锁死。
+ * 排序上仍把最稳的两家放前面，其余（中转）排后面兜底。
+ */
+const STT_PREFERRED_PROVIDERS = ["SiliconFlow", "OpenAI"];
+const isSttCapableVoiceConfig = (config: VoiceApiConfig): boolean => toCloudSttConfig(config) !== null;
+const sttRank = (provider: string): number => {
+    const i = STT_PREFERRED_PROVIDERS.indexOf(provider);
+    return i < 0 ? 99 : i;
+};
+const sttCapableVoiceConfigs = (configs: VoiceApiConfig[]): VoiceApiConfig[] =>
+    configs.filter(isSttCapableVoiceConfig).sort((a, b) => sttRank(a.provider) - sttRank(b.provider));
 
 export function BindingManager() {
     const { setSubpageTitle, setOverrideBack } = useContext(SettingsContext);
@@ -167,6 +176,20 @@ export function BindingManager() {
         return () => { cancelled = true; };
     }, []);
 
+    // 去语音设置里新建/改好配置再回来时，这份列表必须重读一遍。
+    // 以前只在挂载时读一次，页面没卸载就一直是旧快照——表现就是
+    // 「我明明建好了、Key 也填了，绑定里还是空的」。
+    useEffect(() => {
+        if (!isLoaded) return;
+        const refresh = () => reloadData();
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, [isLoaded]);
+
     useEffect(() => {
         const handler = () => setCustomApps(loadInstalledCustomApps());
         window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, handler);
@@ -192,7 +215,7 @@ export function BindingManager() {
             api: new Set(apiConfigs.map(c => c.id)),
             image: new Set(imageSettings ? getImageGenerationBindingOptions(imageSettings).map(option => option.id) : []),
             voice: new Set(voiceConfigs.map(c => c.id)),
-            stt: new Set(voiceConfigs.filter(isSttCapableVoiceConfig).map(c => c.id)),
+            stt: new Set(sttCapableVoiceConfigs(voiceConfigs).map(c => c.id)),
             preset: new Set(presets.map(p => p.id)),
             identity: new Set(identities.map(i => i.id)),
             wb: new Set(worldBooks.map(w => w.id)),
@@ -534,7 +557,7 @@ export function BindingManager() {
             case "voiceConfigId":
                 return voiceConfigs.map(c => ({ id: c.id, name: c.name || c.provider }));
             case "sttConfigId":
-                return voiceConfigs.filter(isSttCapableVoiceConfig).map(c => ({
+                return sttCapableVoiceConfigs(voiceConfigs).map(c => ({
                     id: c.id,
                     name: `${c.name || c.provider}（${c.provider === "SiliconFlow" ? "硅基流动" : c.provider}）`,
                 }));
@@ -782,7 +805,11 @@ export function BindingManager() {
                                 </button>
                             )}
                             {options.length === 0 ? (
-                                <div className="binding-sheet-empty">暂无可选{label}，请先在对应设置页面创建。</div>
+                                field === "sttConfigId"
+                                    ? <div className="binding-sheet-empty">{voiceConfigs.length === 0
+                                        ? "还没有任何语音配置：设置 → 语音 → 右上角 + 新建一条，供应商选「硅基流动（仅语音识别）」并填 Key。"
+                                        : `已有 ${voiceConfigs.length} 条语音配置，但没有一条能用于识别：需要填 API Key（FishAudio / ElevenLabs 不支持识别）。`}</div>
+                                    : <div className="binding-sheet-empty">暂无可选{label}，请先在对应设置页面创建。</div>
                             ) : (
                                 options.map(option => {
                                     const selected = isMulti ? selectedIds.includes(option.id) : selectedValue === option.id;
@@ -888,7 +915,11 @@ export function BindingManager() {
                                 </button>
                             )}
                             {options.length === 0 ? (
-                                <div className="binding-sheet-empty">暂无可选{label}，请先在对应设置页面创建。</div>
+                                field === "sttConfigId"
+                                    ? <div className="binding-sheet-empty">{voiceConfigs.length === 0
+                                        ? "还没有任何语音配置：设置 → 语音 → 右上角 + 新建一条，供应商选「硅基流动（仅语音识别）」并填 Key。"
+                                        : `已有 ${voiceConfigs.length} 条语音配置，但没有一条能用于识别：需要填 API Key（FishAudio / ElevenLabs 不支持识别）。`}</div>
+                                    : <div className="binding-sheet-empty">暂无可选{label}，请先在对应设置页面创建。</div>
                             ) : (
                                 options.map(option => {
                                     const selected = isMulti ? selectedIds.includes(option.id) : selectedValue === option.id;

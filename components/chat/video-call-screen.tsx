@@ -1,4 +1,5 @@
 "use client";
+import { cleanCallDisplayText, stripActionsForSpeech } from "@/lib/speech-text";
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, updateChatMessage, deleteChatMessage, getLatestCharacterStateValues, resolveChatUserAvatar } from "@/lib/chat-storage";
@@ -54,6 +55,7 @@ type SubtitleEntry = {
     messageIds?: string[];
     /** 实际送去合成语音的文本；重听时用它重新合成 */
     speechText?: string;
+    spatialRoute?: import("@/lib/spatial-route").SpatialPoint[];
 };
 
 type VideoCallScreenProps = {
@@ -90,8 +92,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = useCallback(
-        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint) => {
-            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near });
+        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint, spatialRoute?: import("@/lib/spatial-route").SpatialPoint[]) => {
+            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near, spatialRoute });
             return iosDevice ? playAudioBlob(blob) : playAudioBlobViaMediaElement(blob);
         },
         [iosDevice],
@@ -467,7 +469,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         } else {
             const newMsgs = chatParts.map((part, idx) =>
                 pushChatMessage({
-                    sessionId: session.id, role: "assistant", content: part.content,
+                    sessionId: session.id, role: "assistant", content: part.mediaType ? part.content : cleanCallDisplayText(part.content),
                     mediaType: part.mediaType,
                     mediaData: part.mediaData,
                     // 标记来源为通话：折叠只收这类消息
@@ -525,7 +527,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
             const routeTag = takeRouteTag(cleanParts.join("\n"));
             const displayText = routeTag.text;
-            const speechText = stripBilingualForSpeech(displayText);
+            const speechText = stripActionsForSpeech(stripBilingualForSpeech(displayText));
 
             if (!displayText) {
                 // 这轮角色没说出内容：通知自动搭话下次等更久，避免空转连发
@@ -537,7 +539,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             // 带上 messageIds 与实际朗读文本：前者让长按菜单能改到真实记录，
             // 后者让「重听」可以重新合成（不必从渲染后的富文本里再猜一遍）。
             const subtitleId = `ai-${Date.now()}`;
-            setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText, messageIds, speechText }]);
+            setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText, messageIds, speechText, spatialRoute: routeTag.points }]);
 
             // 缩成悬浮窗也照常播语音：用户要的是「通话继续」，
             // 不是「缩小之后角色变成哑巴」。播放不打断、识别与计时也照常，
@@ -545,7 +547,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             setCallState("AI_SPEAKING");
 
             const voiceConfig = resolveVoiceConfig(session.contactId);
-            if (voiceConfig && !isSpeakerMutedRef.current) {
+            if (voiceConfig && speechText && !isSpeakerMutedRef.current) {
                 try {
                     const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
                     if (stateRef.current === "ENDED") return;
@@ -567,7 +569,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                                 mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                             });
                         });
-                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near);
+                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near, routeTag.points);
                         audioAbortRef.current = abort;
                         await promise;
                         audioAbortRef.current = null;
@@ -698,8 +700,14 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         onTranscribeStart: () => {
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
-        onTranscript: (text) => { void runConversationTurn(text); },
-        onError: () => {
+        onTranscript: (text) => {
+            setTypedText(text);
+            setInputMode("text");
+            setInterimText("");
+            setCallState("IDLE");
+        },
+        onError: (message) => {
+            setInterimText(message);
             if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
                 setCallState("IDLE");
             }
@@ -733,7 +741,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
     /** 重听一句。优先放缓存，没有就现场合成。 */
     const handleReplaySubtitle = useCallback(async (sub: SubtitleEntry) => {
-        const { text: spokenText, route: replayRoute, near: replayNear } = takeRouteTag((sub.speechText || sub.text).trim());
+        const { text: spokenText, route: replayRoute, near: replayNear, points: replayPoints } = takeRouteTag((sub.speechText || sub.text).trim());
         const text = spokenText;
         if (!text) return;
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
@@ -748,7 +756,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                 if (blob) cacheAudio(sub.id, blob);
             }
             if (!blob) return;
-            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear);
+            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear, sub.spatialRoute?.length ? sub.spatialRoute : replayPoints);
             audioAbortRef.current = abort;
             await promise;
             audioAbortRef.current = null;

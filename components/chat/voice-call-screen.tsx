@@ -1,4 +1,5 @@
 "use client";
+import { cleanCallDisplayText, stripActionsForSpeech } from "@/lib/speech-text";
 
 import { useState, useRef, useEffect, useCallback, type CSSProperties } from "react";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, getLatestCharacterStateValues, updateChatMessage, deleteChatMessage, resolveChatCharacterAvatar } from "@/lib/chat-storage";
@@ -54,6 +55,7 @@ type SubtitleEntry = {
     messageIds?: string[];
     /** 实际送去合成语音的文本；重听时用它重新合成。用户的话没有这一项。 */
     speechText?: string;
+    spatialRoute?: import("@/lib/spatial-route").SpatialPoint[];
 };
 
 type VoiceCallScreenProps = {
@@ -120,11 +122,11 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = useCallback(
-        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint) => {
+        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint, spatialRoute?: import("@/lib/spatial-route").SpatialPoint[]) => {
             // 人声立体开关：开了就走 Web Audio 本地卷积（安卓也走），
             // 没开保持原行为（iOS 走 Web Audio，其余走媒体元素）
             // route 里是这句要走的路线，播放时会沿路线慢慢绕，不是硬切。
-            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near });
+            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near, spatialRoute });
             return iosDevice ? playAudioBlob(blob) : playAudioBlobViaMediaElement(blob);
         },
         [iosDevice],
@@ -452,7 +454,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 pushChatMessage({
                     sessionId: session.id,
                     role: "assistant",
-                    content: part.content,
+                    content: part.mediaType ? part.content : cleanCallDisplayText(part.content),
                     mediaType: part.mediaType,
                     mediaData: part.mediaData,
                     // 标记来源为通话：折叠只收这类消息
@@ -546,7 +548,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // 但字幕和 TTS 都要把标记剔掉（不然会念出「左耳右耳」）。
             const routeTag = takeRouteTag(cleanParts.join("\n"));
             const displayText = routeTag.text;
-            const speechText = stripBilingualForSpeech(displayText);
+            const speechText = stripActionsForSpeech(stripBilingualForSpeech(displayText));
 
             if (!displayText) {
                 // 这轮角色没说出内容：下次等更久，避免空转连发
@@ -560,7 +562,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // 带上 messageIds 与实际朗读文本：前者让长按菜单能改到真实记录，
             // 后者让「重听」可以重新合成（不必从渲染后的富文本里再猜一遍）。
             const subtitleId = `ai-${Date.now()}`;
-            setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText, messageIds, speechText }]);
+            setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText, messageIds, speechText, spatialRoute: routeTag.points }]);
 
             // 6. TTS —— 缩成悬浮窗也照常播。
             // 原先这里遇到小窗直接静默返回，于是「正在生成时退出全屏」那句话
@@ -568,7 +570,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             setCallState("AI_SPEAKING");
 
             const voiceConfig = resolveVoiceConfig(session.contactId);
-            if (voiceConfig) {
+            if (voiceConfig && speechText) {
                 try {
                     const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
                     if (stateRef.current === "ENDED") return;
@@ -594,7 +596,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                 mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                             });
                         });
-                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near);
+                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near, routeTag.points);
                         audioAbortRef.current = abort;
                         await promise;
                         audioAbortRef.current = null;
@@ -827,8 +829,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         onTranscribeStart: () => {
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
-        onTranscript: (text) => { void runConversationTurn(text); },
-        onError: () => {
+        onTranscript: (text) => {
+            setTypedText(text);
+            setInputMode("text");
+            setInterimText("");
+            setCallState("IDLE");
+        },
+        onError: (message) => {
+            setInterimText(message);
             if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
                 setCallState("IDLE");
             }
@@ -909,7 +917,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     /** 重听一句。优先放缓存，没有就现场合成；合成结果缓存起来，避免重复烧 TTS 额度。 */
     const handleReplaySubtitle = useCallback(async (sub: SubtitleEntry) => {
-        const { text: spokenText, route: replayRoute, near: replayNear } = takeRouteTag((sub.speechText || sub.text).trim());
+        const { text: spokenText, route: replayRoute, near: replayNear, points: replayPoints } = takeRouteTag((sub.speechText || sub.text).trim());
         const text = spokenText;
         if (!text) return;
         // 先掐掉正在播的那句，否则两句叠在一起听不清
@@ -925,7 +933,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 if (blob) cacheAudio(sub.id, blob);
             }
             if (!blob) return;
-            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear);
+            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear, sub.spatialRoute?.length ? sub.spatialRoute : replayPoints);
             audioAbortRef.current = abort;
             await promise;
             audioAbortRef.current = null;

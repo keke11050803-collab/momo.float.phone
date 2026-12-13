@@ -24,7 +24,7 @@ const TRANSCRIBE_TIMEOUT_MS = 60_000;
 // 录音兜底上限：忘记松手/指针事件丢失时自动停，避免无限占用麦克风
 const MAX_RECORDING_MS = 60_000;
 
-function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttConfig | null {
+export function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttConfig | null {
     if (!config) return null;
     if (config.enableSTT === false) return null;
     if (!config.apiKey?.trim()) return null;
@@ -35,7 +35,13 @@ function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttCo
             model: config.sttModel?.trim() || DEFAULT_SILICONFLOW_STT_MODEL,
         };
     }
-    if (config.provider !== "OpenAI") return null;
+    // 这些家只负责发声，没有 /audio/transcriptions，打过去只会白等一个 404。
+    if (config.provider === "Minimax" || config.provider === "FishAudio" || config.provider === "ElevenLabs") {
+        return null;
+    }
+    // 其余（OpenAI、中转、自建）只要有地址就按 OpenAI 兼容接口试一次：
+    // 失败会自动换下一条候选，总比「明明配了却一个候选都没有」强。
+    if (config.provider !== "OpenAI" && !config.baseUrl?.trim()) return null;
     return {
         baseUrl: (config.baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, ""),
         apiKey: config.apiKey.trim(),
@@ -161,7 +167,11 @@ export async function startCallRecording(): Promise<ActiveCallRecording> {
         try { recorder.stop(); } catch { /* ignore */ }
     }, MAX_RECORDING_MS);
 
-    recorder.start();
+    try { recorder.start(); } catch (error) {
+        window.clearTimeout(maxTimer);
+        releaseMic();
+        throw error;
+    }
 
     return {
         stop: () => new Promise<Blob | null>(resolve => {

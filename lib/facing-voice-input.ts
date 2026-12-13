@@ -88,10 +88,10 @@ export function createFacingVoiceSession(callbacks: VoiceCallbacks, characterId:
             }
             return { text, lastError };
           })().then(result => {
-            if (!active) return;
+            if (!active || !result) return;
+            if (result.lastError && !result.text) { fail(result.lastError); return; }
             active = false;
             if (result.text) callbacks.onFinal(result.text);
-            else if (result.lastError) fail(result.lastError);
             else callbacks.onNoSpeech();
           }).catch(fail);
         };

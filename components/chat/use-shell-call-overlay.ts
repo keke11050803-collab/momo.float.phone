@@ -27,7 +27,7 @@ import {
     updateShellCallOverlay,
     updateShellCallOverlayPending,
 } from "@/lib/shell-call-overlay";
-import { submitOverlayReplyDraft, transcribeOverlayAudio } from "@/lib/overlay-dictation";
+import { submitOverlayReplyError, submitOverlayReplyDraft, transcribeOverlayAudio } from "@/lib/overlay-dictation";
 
 type UseShellCallOverlayParams = {
     /** 通话是否已接通（CONNECTING / ENDED 之外的状态） */
@@ -220,7 +220,7 @@ export function useShellCallOverlay(params: UseShellCallOverlayParams) {
                     }
                     void transcribeOverlayAudio(audio, event.mime || "audio/mp4", handlers.characterId)
                         .then(text => submitOverlayReplyDraft(text))
-                        .catch(() => submitOverlayReplyDraft(""));
+                        .catch(error => submitOverlayReplyError(error instanceof Error ? error.message : "语音转写失败"));
                     return;
                 }
                 case "restore":

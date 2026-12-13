@@ -263,7 +263,7 @@ const RICH_PATTERNS: {
     },
     {
         // [语音条@左耳:文字内容] — 角色自己指定声音在哪边（没写就随机走位）
-        regex: new RegExp(`\\[语音条\\s*@\\s*([^\\]：:]{1,24})${C}([^\\]]+)\\]`),
+        regex: new RegExp(`\\[语音条\\s*@\\s*([^\\]：:]{1,160})${C}([^\\]]+)\\]`),
         build: (m) => ({
             content: "",
             mediaType: "audio" as const,

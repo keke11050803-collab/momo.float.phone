@@ -15,6 +15,8 @@ import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { GeneratedImagePromptDialog } from "@/components/chat/generated-image-prompt-dialog";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
+import { parseSpatialRoute } from "@/lib/spatial-route";
+import { stripActionsForSpeech } from "@/lib/speech-text";
 import { binauralizeSource, isBinauralEnabled, parsePlaces } from "@/lib/binaural";
 import { isInvisibleOrWhitespaceOnly } from "@/lib/rich-message-parser";
 import ReactMarkdown from "react-markdown";
@@ -2615,7 +2617,9 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     }, []);
     const text = msg.mediaData?.label || "语音消息";
     const bilingual = splitBilingualText(text);
-    const speechText = bilingual?.original || text;
+    const speechText = msg.role === "user"
+        ? (bilingual?.original || text)
+        : stripActionsForSpeech(bilingual?.original || text);
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
     const needsResynthesis = msg.role !== "user" && synthesizedFromText !== speechText;
     // 本地双耳播放的停止句柄：Web Audio 没有 <audio> 元素可掐，靠它来停
@@ -2672,7 +2676,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
                     if (stored) { try { URL.revokeObjectURL(src); } catch { /* ignore */ } }
                     setSynthesizing(false);
                     setPlaying(true);
-                    const local = playAudioBlob(blob, { binaural: true, route, near });
+                    const local = playAudioBlob(blob, { binaural: true, route, near, spatialRoute: parseSpatialRoute(msg.mediaData?.binauralPlace) });
                     stopLocalRef.current = local.abort;
                     void local.promise.then(() => {
                         if (!mountedRef.current) return;

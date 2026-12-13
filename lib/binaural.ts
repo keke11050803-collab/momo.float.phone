@@ -162,9 +162,9 @@ export async function binauralizeBlob(blob: Blob, tags?: BinauralTag[]): Promise
         if (!(res.headers.get("content-type") || "").startsWith("audio/")) return null;
         const out = await res.blob();
         if (out.size < 1024) return null;
-        const url = URL.createObjectURL(out);
-        remember(key, url);
-        return url;
+        const renderedUrl = URL.createObjectURL(out);
+        remember(key, renderedUrl);
+        return renderedUrl;
     } catch {
         return null;
     } finally {

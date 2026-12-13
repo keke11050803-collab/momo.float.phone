@@ -5577,13 +5577,16 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     const { resolveVoiceConfig, synthesizeSpeech } = await import("@/lib/tts-service");
                                     const vc = resolveVoiceConfig(charId);
                                     if (!vc) throw new Error("未绑定语音配置");
-                                    const blob = await synthesizeSpeech(text, vc);
+                                    const { stripActionsForSpeech } = await import("@/lib/speech-text");
+                                    const speechText = stripActionsForSpeech(text);
+                                    if (!speechText) throw new Error("这条消息只有动作描写，没有可朗读的台词");
+                                    const blob = await synthesizeSpeech(speechText, vc);
                                     if (!blob) throw new Error("合成失败");
                                     const reader = new FileReader();
                                     reader.onload = async () => {
                                         const dataUrl = reader.result as string;
                                         const { persistMessageVoiceAudio } = await import("@/lib/chat-storage");
-                                        await persistMessageVoiceAudio(storedMessageId, dataUrl, text);
+                                        await persistMessageVoiceAudio(storedMessageId, dataUrl, speechText);
                                         syncMessagesFromStorage();
                                         showChatToast("语音已重新合成");
                                     };

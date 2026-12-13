@@ -148,6 +148,30 @@ let scheduledOutboxGraceUntil = 0;
 let scheduledOutboxVisibilityHandler: (() => void) | null = null;
 let scheduledOutboxFocusHandler: (() => void) | null = null;
 let scheduledOutboxPageShowHandler: (() => void) | null = null;
+let shellBgTickHandler: ((event: Event) => void) | null = null;
+let lastShellBgTickKickAt = 0;
+/** 原生心跳之间至少隔这么久才补跑一次轮询（通话心跳是每秒一次，别跟着跑） */
+const SHELL_TICK_MIN_GAP_MS = 1500;
+
+/**
+ * 原生心跳 → 立刻补跑一次追发轮询。
+ *
+ * 为什么需要：追发全靠 bgSetInterval(pollSchedules, 3000) 这个网页计时器驱动，
+ * 而 App 一退到后台，WebView 的计时器会被系统冻结或节流——表现就是「浮窗挂着时
+ * 角色不追发，点回 App 才刚开始生成」。安卓壳那边由原生线程每 3 秒 dispatch 一次
+ * shell-bg-tick（通话浮窗心跳的 tick 也能顺手复用），页面收到就跑一轮，
+ * 这样人不在 App 里追发也照常按设定延迟发出。
+ */
+function pollFromShellTick(): void {
+    const now = Date.now();
+    if (now - lastShellBgTickKickAt < SHELL_TICK_MIN_GAP_MS) return;
+    lastShellBgTickKickAt = now;
+    try {
+        pollSchedules();
+    } catch (error) {
+        console.warn("[FollowUp] 后台心跳轮询异常", error);
+    }
+}
 
 function extendScheduledOutboxGrace(): void {
     scheduledOutboxGraceUntil = Math.max(scheduledOutboxGraceUntil, Date.now() + SCHEDULED_OUTBOX_GRACE_MS);
@@ -174,6 +198,18 @@ export function startFollowUpService() {
         document.addEventListener("visibilitychange", scheduledOutboxVisibilityHandler);
         window.addEventListener("focus", scheduledOutboxFocusHandler);
         window.addEventListener("pageshow", scheduledOutboxPageShowHandler);
+
+        // 安卓壳后台心跳：原生线程在 App 退后台期间每 3 秒敲一次，
+        // 页面被冻结时靠它把追发轮询带起来（详见 pollFromShellTick）。
+        shellBgTickHandler = (event: Event) => {
+            if (event.type === "shell-call-overlay") {
+                const detail = (event as CustomEvent).detail;
+                if (detail?.action !== "tick") return;
+            }
+            pollFromShellTick();
+        };
+        window.addEventListener("shell-bg-tick", shellBgTickHandler as EventListener);
+        window.addEventListener("shell-call-overlay", shellBgTickHandler as EventListener);
     }
 }
 
@@ -195,6 +231,11 @@ export function stopFollowUpService() {
         if (scheduledOutboxPageShowHandler) {
             window.removeEventListener("pageshow", scheduledOutboxPageShowHandler);
             scheduledOutboxPageShowHandler = null;
+        }
+        if (shellBgTickHandler) {
+            window.removeEventListener("shell-bg-tick", shellBgTickHandler as EventListener);
+            window.removeEventListener("shell-call-overlay", shellBgTickHandler as EventListener);
+            shellBgTickHandler = null;
         }
     }
 }

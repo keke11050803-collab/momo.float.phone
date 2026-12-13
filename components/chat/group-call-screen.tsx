@@ -1,4 +1,5 @@
 "use client";
+import { cleanCallDisplayText, stripActionsForSpeech } from "@/lib/speech-text";
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, updateChatMessage, getLatestCharacterStateValues, resolveChatUserAvatar } from "@/lib/chat-storage";
@@ -84,8 +85,8 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = useCallback(
-        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint) => {
-            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near });
+        (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint, spatialRoute?: import("@/lib/spatial-route").SpatialPoint[]) => {
+            if (isBinauralEnabled()) return playAudioBlob(blob, { binaural: true, route, near, spatialRoute });
             return iosDevice ? playAudioBlob(blob) : playAudioBlobViaMediaElement(blob);
         },
         [iosDevice],
@@ -282,8 +283,8 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 const textParts = parts.filter(p => !p.mediaType && p.content.trim());
                 // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
                 const routeTag = takeRouteTag(textParts.map(p => p.content).join("\n"));
-                const displayText = routeTag.text;
-                const speechText = stripBilingualForSpeech(displayText);
+                const displayText = cleanCallDisplayText(routeTag.text);
+                const speechText = stripActionsForSpeech(stripBilingualForSpeech(displayText));
 
                 if (!displayText && !(statusPanel || innerMonologue)) continue;
 
@@ -335,7 +336,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                                     mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                                 });
                             });
-                            const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near);
+                            const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near, routeTag.points);
                             audioAbortRef.current = abort;
                             await promise;
                             audioAbortRef.current = null;
@@ -466,7 +467,12 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         onTranscribeStart: () => {
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
-        onTranscript: (text) => { void runConversationTurn(text); },
+        onTranscript: (text) => {
+            setTypedText(text);
+            setInputMode("text");
+            setInterimText("");
+            setCallState("IDLE");
+        },
         onError: (message) => {
             setSubtitles(prev => [...prev, { id: `stt-err-${Date.now()}`, role: "assistant", text: `⚠️ ${message}` }]);
             if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
