@@ -2159,7 +2159,11 @@ export async function buildChatPromptMessages(
     // ── 动作描写开关（按角色，缺省关）─────────────────────────
     // 关掉时明确禁止括号旁白，否则模型会自作主张补「（轻轻笑了笑）」这种描写。
     // 文字聊天和语音通话都经过这里，所以一个开关管两边。
-    if (resolvedAppId === "chat" && !promptProfile && character.actionDescription !== true) {
+    // 以前这里额外要求「没挂自定义提示词档案」，结果角色一挂档案开关就被跳过——
+    // 开了等于没开。只有结构化输出（纯文本/JSON）才不能掺聊天格式，其余一律尊重开关。
+    const actionDescriptionApplies = resolvedAppId === "chat"
+        && (!promptProfile || (promptProfile.output !== "plain_text" && promptProfile.output !== "json"));
+    if (actionDescriptionApplies && character.actionDescription !== true) {
         llmMessages.push({
             role: "system",
             content: [
@@ -2167,14 +2171,15 @@ export async function buildChatPromptMessages(
                 "只写角色真正说出口的话，像真人发微信一样自然。",
             ].join("\n"),
         });
-    } else if (resolvedAppId === "chat" && !promptProfile && character.actionDescription === true) {
+    } else if (actionDescriptionApplies && character.actionDescription === true) {
         // 只「不禁止」是没用的：模型默认仍按微信体只写台词，开关开了也看不出变化。
         // 这里正面要求它写，并要求单独成行，界面才能拆成旁白条。
         llmMessages.push({
             role: "system",
             content: [
-                "本轮允许动作描写：需要交代动作、神态或表情时，单独另起一行、整行用一对括号写，例如「（她把杯子推到你面前，笑了一下）」。",
-                "动作不要和台词挤在同一行，也不要用星号；不必每句都写，隔几句补一笔就够，别写成小说。",
+                "本轮允许动作描写，而且确实要写：每两三条消息里至少拎出一条，把此刻的动作、神态或表情单独占一行、整行用一对括号包住，例如「（她把杯子推到你面前，笑了一下）」。",
+                "动作不要和台词挤在同一行，也不要用星号；宁可少写也不要写成小说。只写看得见的东西，不写心理活动。",
+                "只产出台词、一句动作都不写，算这次回复不合格。",
             ].join("\n"),
         });
     }

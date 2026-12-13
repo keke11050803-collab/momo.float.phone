@@ -539,6 +539,8 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         active: callState !== "ENDED" && callState !== "CONNECTING",
         label: `群${callTypeLabel} (${characters.length + 1}人)`,
         name: `群${callTypeLabel}`,
+        // 按群的第一个角色取「语音转文字」绑定；取不到就走全局默认
+        characterId: characters[0]?.id,
         avatar: voiceBgResolved || resolvedBgs[characters[0]?.id || ""] || characters[0]?.avatar || null,
         getDuration: () => callDurationRef.current,
         // 浮窗里发来的消息一律进队列：忙时排队、空闲时自动补发，不再静默丢弃

@@ -339,6 +339,10 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.binding-global-compact-row[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .binding-app-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

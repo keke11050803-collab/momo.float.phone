@@ -995,6 +995,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         active: callState !== "CONNECTING" && callState !== "ENDED",
         label: "语音通话",
         name: character.name,
+        characterId: character.id,
         avatar: bgImageResolved || resolveChatCharacterAvatar(character) || null,
         // 墙钟推算而不是直接读 callDurationRef：页面在后台被系统冻结时，
         // 那个 state 的镜像会停在旧值，回灌给原生反而把浮窗时长往回拽。

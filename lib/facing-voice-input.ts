@@ -1,6 +1,6 @@
 import { isIOSDevice } from "@/components/chat/voice-input-platform";
 import { createSTTSession, isBrowserSpeechRecognitionSupported, type STTCallbacks, type STTSession } from "./stt-service";
-import { isCallRecordingSupported, resolveCloudSttConfig, transcribeAudioBlob } from "./stt-cloud";
+import { isCallRecordingSupported, resolveCloudSttCandidates, transcribeAudioBlob } from "./stt-cloud";
 
 type VoiceCallbacks = STTCallbacks & { onTranscribing: () => void };
 type AudioContextConstructor = new () => AudioContext;
@@ -10,7 +10,9 @@ function audioContextConstructor(): AudioContextConstructor | undefined {
 
 /** One utterance: release the microphone before transcription and character playback. */
 export function createFacingVoiceSession(callbacks: VoiceCallbacks, characterId: string, preferBrowser: boolean): STTSession {
-  const cloud = resolveCloudSttConfig(characterId);
+  // 和按住说话一致：主识别挂了自动试下一条（例如 OpenAI 超时 → 硅基流动）。
+  const candidates = resolveCloudSttCandidates(characterId);
+  const cloud = candidates[0];
   const browser = isBrowserSpeechRecognitionSupported();
   const Context = audioContextConstructor();
   if (browser && (preferBrowser || isIOSDevice() || !cloud || !isCallRecordingSupported() || !Context)) return createSTTSession(callbacks);
@@ -71,10 +73,26 @@ export function createFacingVoiceSession(callbacks: VoiceCallbacks, characterId:
           const blob = new Blob(chunks, { type: recorder!.mimeType || "audio/webm" });
           if (!blob.size) { fail(new Error("没有录到声音，请重新说一次。")); return; }
           callbacks.onTranscribing();
-          void transcribeAudioBlob(blob, cloud, request.signal).then(text => {
+          void (async () => {
+            let lastError: unknown = null;
+            let text = "";
+            for (const candidate of candidates) {
+              if (!active) return;
+              try {
+                const got = await transcribeAudioBlob(blob, candidate, request.signal);
+                // 这个服务商回了空串：换下一条，最后全空就当作「没听到话」，不弹错误。
+                if (got.trim()) { text = got.trim(); break; }
+              } catch (cause) {
+                lastError = cause;
+              }
+            }
+            return { text, lastError };
+          })().then(result => {
             if (!active) return;
             active = false;
-            if (text.trim()) callbacks.onFinal(text.trim()); else callbacks.onNoSpeech();
+            if (result.text) callbacks.onFinal(result.text);
+            else if (result.lastError) fail(result.lastError);
+            else callbacks.onNoSpeech();
           }).catch(fail);
         };
         recorder.start();

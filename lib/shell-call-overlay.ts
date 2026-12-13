@@ -37,17 +37,23 @@ type ShellBridgeLike = {
     setOverlayThemeJson?: (json: string) => void;
     /** 浮窗内部状态快照（JSON），排障用 */
     getOverlayDebugInfo?: () => string;
+    /** 浮窗「按住说话」转写结果回填（新壳才有） */
+    setOverlayReplyDraft?: (text: string) => boolean;
     isAccessibilityConnected?: () => boolean;
     openAccessibilitySettings?: () => void;
 };
 
 /** 原生浮窗事件 */
-export type ShellOverlayAction = "restore" | "hangup" | "reply" | "tick" | "needPermission" | "accessibility" | "foregroundApp" | "screenshot" | "checkIn" | "userReply";
+export type ShellOverlayAction = "restore" | "hangup" | "reply" | "tick" | "dictate" | "needPermission" | "accessibility" | "foregroundApp" | "screenshot" | "checkIn" | "userReply";
 
 export type ShellOverlayEvent = {
     action: ShellOverlayAction;
     /** action='reply' 时的文本 */
     text?: string;
+    /** action='dictate'：原生录好的一整段音频（base64，不含 data: 前缀） */
+    audio?: string;
+    /** action='dictate'：音频 MIME，原生录的是 audio/mp4 */
+    mime?: string;
     /** action='tick' 时的通话秒数（原生计时，后台也走） */
     seconds?: number;
     /** 本次通话 id，用于校验事件属于哪一通 */
@@ -375,7 +381,11 @@ const TRACE_LIMIT = 40;
 const traceBuffer: Array<{ at: number; event: ShellOverlayEvent }> = [];
 
 function recordOverlayTrace(event: ShellOverlayEvent): void {
-    traceBuffer.push({ at: Date.now(), event });
+    // 录音 base64 动辄上百 KB，留痕里只记有没有、多大，否则 40 条就能占掉几十 MB。
+    const trimmed: ShellOverlayEvent = event.audio
+        ? { ...event, audio: `(base64 ${Math.round(event.audio.length / 1024)}KB)` }
+        : event;
+    traceBuffer.push({ at: Date.now(), event: trimmed });
     if (traceBuffer.length > TRACE_LIMIT) traceBuffer.splice(0, traceBuffer.length - TRACE_LIMIT);
     // 挂到 window 上一份，方便在远程调试控制台直接看
     if (typeof window !== "undefined") {

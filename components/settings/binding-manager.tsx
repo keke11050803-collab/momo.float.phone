@@ -3,6 +3,7 @@
 import { useState, useEffect, useContext, type CSSProperties } from "react";
 import {
     Asterisk,
+    AudioLines,
     BookOpen,
     Box,
     Brain,
@@ -70,7 +71,7 @@ import type { Character } from "@/lib/character-types";
 
 type Level = "global" | "app-list" | "character" | "app";
 type AppBindingScope = "global" | "character";
-type SingleBindingField = "apiConfigId" | "imageConfigId" | "voiceConfigId" | "presetId" | "userIdentityId";
+type SingleBindingField = "apiConfigId" | "imageConfigId" | "voiceConfigId" | "sttConfigId" | "presetId" | "userIdentityId";
 type MultiBindingField = "worldBookIds" | "regexIds";
 type BindingField = SingleBindingField | MultiBindingField;
 type AuxBindingField = "memorySummaryApiConfigId" | "embeddingApiConfigId" | "mascotApiConfigId" | "reasoningTranslateApiConfigId" | "qaApiConfigId";
@@ -79,6 +80,7 @@ const BINDING_FIELD_VISUALS: Record<BindingField, { icon: LucideIcon; color: str
     apiConfigId: { icon: Code2, color: BINDING_ACCENTS.api },
     imageConfigId: { icon: ImageIcon, color: BINDING_ACCENTS.embedding },
     voiceConfigId: { icon: Mic, color: BINDING_ACCENTS.voice },
+    sttConfigId: { icon: AudioLines, color: BINDING_ACCENTS.voice },
     presetId: { icon: Layers, color: BINDING_ACCENTS.preset },
     worldBookIds: { icon: BookOpen, color: BINDING_ACCENTS.worldBook },
     regexIds: { icon: Asterisk, color: BINDING_ACCENTS.regex },
@@ -108,6 +110,13 @@ const isCustomAppBindingId = (appId: string | null | undefined): boolean => (
 
 const canBindRegexInApp = (appId: string | null | undefined): boolean => (
     Boolean(appId && (REGEX_BINDABLE_APP_IDS.includes(appId as ContentAppId) || isCustomAppBindingId(appId)))
+);
+
+/** 能当「语音转文字」用的方案：同一份 Key 必须真的能调 /audio/transcriptions。 */
+const isSttCapableVoiceConfig = (config: VoiceApiConfig): boolean => (
+    config.enableSTT !== false
+    && Boolean(config.apiKey?.trim())
+    && (config.provider === "OpenAI" || config.provider === "SiliconFlow")
 );
 
 export function BindingManager() {
@@ -183,6 +192,7 @@ export function BindingManager() {
             api: new Set(apiConfigs.map(c => c.id)),
             image: new Set(imageSettings ? getImageGenerationBindingOptions(imageSettings).map(option => option.id) : []),
             voice: new Set(voiceConfigs.map(c => c.id)),
+            stt: new Set(voiceConfigs.filter(isSttCapableVoiceConfig).map(c => c.id)),
             preset: new Set(presets.map(p => p.id)),
             identity: new Set(identities.map(i => i.id)),
             wb: new Set(worldBooks.map(w => w.id)),
@@ -194,6 +204,7 @@ export function BindingManager() {
             if (s.apiConfigId && !validSets.api.has(s.apiConfigId)) { s.apiConfigId = undefined; changed = true; }
             if (s.imageConfigId && !validSets.image.has(s.imageConfigId)) { s.imageConfigId = undefined; changed = true; }
             if (s.voiceConfigId && !validSets.voice.has(s.voiceConfigId)) { s.voiceConfigId = undefined; changed = true; }
+            if (s.sttConfigId && !validSets.stt.has(s.sttConfigId)) { s.sttConfigId = undefined; changed = true; }
             if (s.presetId && !validSets.preset.has(s.presetId)) { s.presetId = undefined; changed = true; }
             if (s.userIdentityId && !validSets.identity.has(s.userIdentityId)) { s.userIdentityId = undefined; changed = true; }
             if (s.worldBookIds) {
@@ -210,8 +221,10 @@ export function BindingManager() {
         };
         const cleanAppSlot = (slot: BindingSlot): [BindingSlot, boolean] => {
             const [s, slotChanged] = cleanSlot(slot);
-            if (!s.voiceConfigId) return [s, slotChanged];
+            if (!s.voiceConfigId && !s.sttConfigId) return [s, slotChanged];
+            // 语音方案只在「全局 / 角色」层展示；APP 层残留的取消掉，避免看不见的绑定在生效。
             s.voiceConfigId = undefined;
+            s.sttConfigId = undefined;
             return [s, true];
         };
         setConfig(prev => {
@@ -362,6 +375,7 @@ export function BindingManager() {
         if (slot.apiConfigId) target.apiConfigId = slot.apiConfigId;
         if (slot.imageConfigId) target.imageConfigId = slot.imageConfigId;
         if (slot.voiceConfigId) target.voiceConfigId = slot.voiceConfigId;
+        if (slot.sttConfigId) target.sttConfigId = slot.sttConfigId;
         if (slot.presetId) target.presetId = slot.presetId;
         if (slot.userIdentityId) target.userIdentityId = slot.userIdentityId;
         if (slot.worldBookIds && slot.worldBookIds.length > 0) target.worldBookIds = [...slot.worldBookIds];
@@ -468,6 +482,7 @@ export function BindingManager() {
             case "apiConfigId": return "文本 API";
             case "imageConfigId": return "生图 API";
             case "voiceConfigId": return "语音 API";
+            case "sttConfigId": return "语音转文字";
             case "presetId": return "预设";
             case "userIdentityId": return "用户身份";
             case "worldBookIds": return "世界书";
@@ -480,6 +495,7 @@ export function BindingManager() {
             case "apiConfigId": return "文本生成 API 方案";
             case "imageConfigId": return "图片生成 API 方案";
             case "voiceConfigId": return "语音合成 API 方案";
+            case "sttConfigId": return "按住说话 / 面对面的识别方案";
             case "presetId": return "提示词预设";
             case "userIdentityId": return "用户身份";
             case "worldBookIds": return stackGlobalWorldBooks
@@ -517,6 +533,11 @@ export function BindingManager() {
                 return imageSettings ? getImageGenerationBindingOptions(imageSettings) : [];
             case "voiceConfigId":
                 return voiceConfigs.map(c => ({ id: c.id, name: c.name || c.provider }));
+            case "sttConfigId":
+                return voiceConfigs.filter(isSttCapableVoiceConfig).map(c => ({
+                    id: c.id,
+                    name: `${c.name || c.provider}（${c.provider === "SiliconFlow" ? "硅基流动" : c.provider}）`,
+                }));
             case "presetId":
                 return presets.map(p => ({ id: p.id, name: p.name }));
             case "userIdentityId":
@@ -633,8 +654,8 @@ export function BindingManager() {
             ? ["apiConfigId", "imageConfigId"]
             : ["apiConfigId", "imageConfigId", "voiceConfigId"];
         const compactFields: BindingField[] = options?.includeRegex === false
-            ? ["presetId", "worldBookIds"]
-            : ["presetId", "worldBookIds", "regexIds"];
+            ? ["sttConfigId", "presetId", "worldBookIds"]
+            : ["sttConfigId", "presetId", "worldBookIds", "regexIds"];
         const renderBindingCard = (field: BindingField, variant: "large" | "small" | "wide") => {
             const display = getSlotFieldDisplay(slot, field, emptyText);
             const valueClassName = [

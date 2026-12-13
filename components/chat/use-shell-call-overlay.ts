@@ -27,6 +27,7 @@ import {
     updateShellCallOverlay,
     updateShellCallOverlayPending,
 } from "@/lib/shell-call-overlay";
+import { submitOverlayReplyDraft, transcribeOverlayAudio } from "@/lib/overlay-dictation";
 
 type UseShellCallOverlayParams = {
     /** 通话是否已接通（CONNECTING / ENDED 之外的状态） */
@@ -46,6 +47,8 @@ type UseShellCallOverlayParams = {
     /** 待发消息条数：同步到原生浮窗左上角角标（与网页小窗对齐）。
      *  通话忙碌时排队的消息在切到别的 App 后看不见队列，角标是唯一的提示。 */
     pendingCount?: number;
+    /** 当前通话的对端角色：浮窗里按「语音转文字」绑定时优先用它那条 */
+    characterId?: string;
 };
 
 /**
@@ -205,6 +208,19 @@ export function useShellCallOverlay(params: UseShellCallOverlayParams) {
                 }
                 case "tick": {
                     if (typeof event.seconds === "number") handlers.onTick(event.seconds);
+                    return;
+                }
+                case "dictate": {
+                    // 原生只录了音；转写回到这里，走用户的「语音转文字」绑定（硅基流动/OpenAI），
+                    // 转完只回填输入框，不自动发送——按发送键才进对话。
+                    const audio = event.audio || "";
+                    if (!audio) {
+                        submitOverlayReplyDraft("");
+                        return;
+                    }
+                    void transcribeOverlayAudio(audio, event.mime || "audio/mp4", handlers.characterId)
+                        .then(text => submitOverlayReplyDraft(text))
+                        .catch(() => submitOverlayReplyDraft(""));
                     return;
                 }
                 case "restore":

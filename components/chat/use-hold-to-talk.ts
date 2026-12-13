@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-    resolveCloudSttConfig,
+    resolveCloudSttCandidates,
     startCallRecording,
     transcribeAudioBlob,
     type ActiveCallRecording,
@@ -110,17 +110,37 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
         try {
             const blob = await recording.stop();
             if (!blob) { fail("没有录到声音"); return; }
-            // 有 OpenAI 兼容识别配置就走用户的；没配（或这台机器上压根没配过）
-            // 就落到自家 ear /asr —— 不然安卓壳里按住说话按钮直接不出现。
-            const config = resolveCloudSttConfig(optionsRef.current.characterId, optionsRef.current.appId);
-            const text = config
-                ? await transcribeAudioBlob(blob, config)
-                : await transcribeVoiceBlob(blob);
+            // 依次试：角色绑定的识别配置 → 其余配置（例如硅基流动当备用）→ 自家 ear/asr。
+            // 前面几家的超时/额度/域名抽风都不应该把「按住说话」整条堵死。
+            const candidates = resolveCloudSttCandidates(optionsRef.current.characterId, optionsRef.current.appId);
+            let text = "";
+            let lastError: unknown = null;
+            for (const candidate of candidates) {
+                try {
+                    const got = await transcribeAudioBlob(blob, candidate);
+                    if (got.trim()) { text = got.trim(); break; }
+                    lastError = new Error("没有识别到内容");
+                } catch (e) {
+                    lastError = e;
+                }
+                if (!mountedRef.current) return;
+            }
+            if (!text) {
+                try {
+                    const fallback = await transcribeVoiceBlob(blob);
+                    if (fallback.trim()) text = fallback.trim();
+                } catch (e) {
+                    lastError = lastError ?? e;
+                }
+            }
             if (!mountedRef.current) return;
             setRecState("idle");
-            if (!text.trim()) { fail("没有识别到内容"); return; }
+            if (!text) {
+                fail(lastError instanceof Error ? lastError.message : "没有识别到内容");
+                return;
+            }
             setError("");
-            optionsRef.current.onTranscript(text.trim());
+            optionsRef.current.onTranscript(text);
         } catch (e) {
             fail(e instanceof Error ? e.message : String(e));
         }

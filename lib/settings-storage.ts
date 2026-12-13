@@ -1111,6 +1111,7 @@ export function resolveBinding(
         apiConfigId: global.apiConfigId,
         imageConfigId: global.imageConfigId,
         voiceConfigId: global.voiceConfigId,
+        sttConfigId: global.sttConfigId,
         presetId: global.presetId,
         userIdentityId: global.userIdentityId,
         worldBookIds: global.worldBookIds ? [...global.worldBookIds] : undefined,
@@ -1121,6 +1122,8 @@ export function resolveBinding(
         if (slot.apiConfigId) resolved.apiConfigId = slot.apiConfigId;
         if (slot.imageConfigId) resolved.imageConfigId = slot.imageConfigId;
         if (includeVoice && slot.voiceConfigId) resolved.voiceConfigId = slot.voiceConfigId;
+        // 语音转文字绑定不受 includeVoice 限制：APP 层不让绑合成方案，但识别方案可以单独指。
+        if (slot.sttConfigId) resolved.sttConfigId = slot.sttConfigId;
         if (slot.presetId) resolved.presetId = slot.presetId;
         if (slot.userIdentityId) resolved.userIdentityId = slot.userIdentityId;
         if (slot.worldBookIds && slot.worldBookIds.length > 0) resolved.worldBookIds = [...slot.worldBookIds];

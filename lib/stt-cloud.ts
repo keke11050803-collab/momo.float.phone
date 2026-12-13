@@ -16,14 +16,26 @@ export type CloudSttConfig = {
 };
 
 const DEFAULT_STT_MODEL = "whisper-1";
+// 硅基流动：/audio/transcriptions 与 OpenAI 同格式（multipart，回 {text}），
+// 所以只当成「另一种接口地址 + 另一种默认模型」，请求代码完全复用。
+const SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1";
+const DEFAULT_SILICONFLOW_STT_MODEL = "FunAudioLLM/SenseVoiceSmall";
 const TRANSCRIBE_TIMEOUT_MS = 60_000;
 // 录音兜底上限：忘记松手/指针事件丢失时自动停，避免无限占用麦克风
 const MAX_RECORDING_MS = 60_000;
 
 function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttConfig | null {
-    if (!config || config.provider !== "OpenAI") return null;
-    if (!config.apiKey?.trim()) return null;
+    if (!config) return null;
     if (config.enableSTT === false) return null;
+    if (!config.apiKey?.trim()) return null;
+    if (config.provider === "SiliconFlow") {
+        return {
+            baseUrl: (config.baseUrl || SILICONFLOW_BASE_URL).trim().replace(/\/+$/, ""),
+            apiKey: config.apiKey.trim(),
+            model: config.sttModel?.trim() || DEFAULT_SILICONFLOW_STT_MODEL,
+        };
+    }
+    if (config.provider !== "OpenAI") return null;
     return {
         baseUrl: (config.baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, ""),
         apiKey: config.apiKey.trim(),
@@ -32,23 +44,36 @@ function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttCo
 }
 
 /**
- * 解析可用的云端识别配置：优先角色绑定的语音配置（须为 OpenAI 兼容且启用 STT），
- * 否则取第一个满足条件的语音配置。没有则返回 null（通话回落到旧输入方式）。
+ * 按优先级列出所有可用的云端识别配置：
+ *   1. 角色/全局的「语音转文字」专用绑定（sttConfigId）——识别单独指定，不受合成方案影响；
+ *   2. 角色的语音方案（voiceConfigId，兼容老用户的绑定习惯）；
+ *   3. 其余配置按顺序兜底（同接口不同 Key 也算两条）。
+ * 前一条失败（超时、额度、服务商抽风）就试下一条，这样「主用 OpenAI / 备用硅基流动」
+ * 才真的能兜住，而不是主用一挂就整条按住说话废掉。
  */
-export function resolveCloudSttConfig(characterId?: string, appId = "chat"): CloudSttConfig | null {
+export function resolveCloudSttCandidates(characterId?: string, appId = "chat"): CloudSttConfig[] {
     const configs = loadVoiceConfigs();
-    if (characterId) {
-        const bindings = loadBindingConfig();
-        const slot = resolveBinding(bindings, characterId, appId);
-        const bound = configs.find(c => c.id === slot.voiceConfigId);
-        const fromBound = toCloudSttConfig(bound);
-        if (fromBound) return fromBound;
-    }
-    for (const config of configs) {
+    const ordered: CloudSttConfig[] = [];
+    const seen = new Set<string>();
+    const push = (config: VoiceApiConfig | undefined) => {
         const cloud = toCloudSttConfig(config);
-        if (cloud) return cloud;
-    }
-    return null;
+        if (!cloud) return;
+        // 同一个接口 + 同一把钥匙才算重复；同接口不同 key 是有效备用（额度/封号各不相干）。
+        const key = `${cloud.baseUrl}|${cloud.apiKey}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        ordered.push(cloud);
+    };
+    const slot = resolveBinding(loadBindingConfig(), characterId, appId);
+    push(configs.find(c => c.id === slot.sttConfigId));
+    push(configs.find(c => c.id === slot.voiceConfigId));
+    for (const config of configs) push(config);
+    return ordered;
+}
+
+/** 第一条可用配置（老调用点沿用这个）。没有则返回 null。 */
+export function resolveCloudSttConfig(characterId?: string, appId = "chat"): CloudSttConfig | null {
+    return resolveCloudSttCandidates(characterId, appId)[0] ?? null;
 }
 
 export function isCallRecordingSupported(): boolean {

@@ -2941,6 +2941,17 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             runCatching { CallOverlayService.stop(this@MainActivity) }
         }
 
+        /**
+         * 浮窗「按住说话」转写结果回填。
+         *
+         * 浮窗麦克风不再用系统 SpeechRecognizer 直转，改成原生只录音、音频上行给
+         * 网页按用户配的识别方案（硅基流动 / OpenAI）转写，转完调这里回填输入框。
+         * 传空串表示没听清，原生会提示重说。
+         */
+        @JavascriptInterface
+        fun setOverlayReplyDraft(text: String): Boolean =
+            runCatching { CallOverlayService.fillReplyDraft(text) }.getOrDefault(false)
+
         /** 读当前快捷回复条配色（网页侧「通话浮窗外观」用它回显预设与自定义项）。 */
         @JavascriptInterface
         fun getOverlayThemeJson(): String = CallOverlayService.currentThemeJson(this@MainActivity)

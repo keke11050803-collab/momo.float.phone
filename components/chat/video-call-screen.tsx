@@ -832,6 +832,7 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         active: callState !== "ENDED" && callState !== "CONNECTING",
         label: "视频通话",
         name: character.name,
+        characterId: character.id,
         avatar: bgImageResolved || character.avatar || null,
         getDuration: () => callDurationRef.current,
         onReply: (text) => {

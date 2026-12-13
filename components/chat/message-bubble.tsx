@@ -2771,6 +2771,22 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     }, []);
 
+    // 开关一关，正在放的那条双耳音频必须立刻停下并回到普通播放：
+    // 否则残留的卷积输出会继续压在 Web Audio 上，听起来就是「开关关了声音也没恢复」。
+    // 下一次点每条语音都能重新走普通 <audio>，不依赖刷新页面。
+    useEffect(() => {
+        const onFlagChange = (event: Event) => {
+            const on = (event as CustomEvent<boolean>).detail === true;
+            if (on) return;
+            const stop = stopLocalRef.current;
+            stopLocalRef.current = null;
+            try { stop?.(); } catch { /* ignore */ }
+            setPlaying(false);
+        };
+        window.addEventListener("binaural-flag-change", onFlagChange as EventListener);
+        return () => window.removeEventListener("binaural-flag-change", onFlagChange as EventListener);
+    }, []);
+
     // Wave bars — slightly irregular heights so the idle state already looks intentional.
     const barCount = Math.min(Math.max(4, Math.round(duration / 2)), 9);
     const barHeights = Array.from({ length: barCount }, (_, i) => {

@@ -337,6 +337,12 @@ export type BindingSlot = {
     /** 生图方案 ID，格式为 openai:<presetId> 或 novelai:<presetId>。 */
     imageConfigId?: string;
     voiceConfigId?: string;
+    /**
+     * 语音转文字（识别）专用方案 ID。
+     * 和 voiceConfigId（语音合成）分开：识别想用硅基流动、合成想用 Minimax 这种
+     * 混搭才不会互相顶掉。留空则退回 voiceConfigId → 其余可用配置。
+     */
+    sttConfigId?: string;
     presetId?: string;
     userIdentityId?: string;
     worldBookIds?: string[];

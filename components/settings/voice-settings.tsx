@@ -12,7 +12,7 @@ import { Toggle, Input } from "@/components/ui/form";
 import { isBinauralEnabled, setBinauralEnabled } from "@/lib/binaural";
 import { Alert } from "@/components/ui/feedback";
 
-const SUPPORTED_VOICE_PROVIDERS = new Set(["Minimax", "OpenAI", "FishAudio", "ElevenLabs"]);
+const SUPPORTED_VOICE_PROVIDERS = new Set(["Minimax", "OpenAI", "FishAudio", "ElevenLabs", "SiliconFlow"]);
 
 /** 角度 → 人话。KU100 约定：0 正前、90 左、180 后、270 右 */
 function angleLabel(a: number): string {
@@ -50,7 +50,12 @@ const VOICE_PROVIDER_OPTIONS = [
     { value: "MinimaxGlobal", label: "Minimax 语音海外版" },
     { value: "FishAudio", label: "Fish Audio" },
     { value: "ElevenLabs", label: "ElevenLabs" },
+    { value: "SiliconFlow", label: "硅基流动（仅语音识别）" },
 ];
+
+// 硅基流动只做识别：/audio/transcriptions 和 OpenAI 同格式，但我们没有给它接 TTS 分支
+const SILICONFLOW_STT_BASE_URL = "https://api.siliconflow.cn/v1";
+const SILICONFLOW_DEFAULT_STT_MODEL = "FunAudioLLM/SenseVoiceSmall";
 
 const DEFAULT_VOICE_CONFIGS: VoiceApiConfig[] = [
     {
@@ -253,6 +258,7 @@ function providerSelectValue(config: VoiceApiConfig): string {
     if (config.provider === "OpenAI") return "OpenAI";
     if (config.provider === "FishAudio") return "FishAudio";
     if (config.provider === "ElevenLabs") return "ElevenLabs";
+    if (config.provider === "SiliconFlow") return "SiliconFlow";
     return config.baseUrl === GLOBAL_MINIMAX_BASE_URL ? "MinimaxGlobal" : "MinimaxCN";
 }
 
@@ -375,6 +381,21 @@ export function VoiceSettings() {
                 enableSTT: false,
             });
             setManualModelIds(prev => ({ ...prev, [id]: false }));
+            setManualVoiceIds(prev => ({ ...prev, [id]: true }));
+            return;
+        }
+        if (providerOption === "SiliconFlow") {
+            updateConfig(id, {
+                provider: "SiliconFlow",
+                baseUrl: SILICONFLOW_STT_BASE_URL,
+                model: "",
+                sttModel: SILICONFLOW_DEFAULT_STT_MODEL,
+                defaultVoice: "",
+                enableSTT: true,
+                // 它只用来听懂你说的话；合成音色还是走角色真正绑定的 TTS 配置
+                enableTTS: false,
+            });
+            setManualModelIds(prev => ({ ...prev, [id]: true }));
             setManualVoiceIds(prev => ({ ...prev, [id]: true }));
             return;
         }
@@ -598,6 +619,10 @@ export function VoiceSettings() {
     };
 
     const togglePreview = async (config: VoiceApiConfig) => {
+        if (config.provider === "SiliconFlow") {
+            alert("硅基流动只负责听懂你说的话，不负责发声。试听请选别的语音配置。");
+            return;
+        }
         if (playingVoiceId === config.id) {
             if (audioRef.current) {
                 audioRef.current.pause();
@@ -655,8 +680,11 @@ export function VoiceSettings() {
             setPreviewingKey(null);
             if (same) return;
         }
-        const config = configs[0];
-        if (!config) return;
+        const config = configs.find(item => item.enableTTS !== false);
+        if (!config) {
+            alert("方位试听需要一个能发声的语音配置。硅基流动只能识别，选别的。");
+            return;
+        }
         setPreviewingKey(key);
         try {
             const place = route[route.length - 1];
@@ -840,7 +868,7 @@ export function VoiceSettings() {
                         >
                             <div className="min-w-0 flex flex-col gap-1">
                                 <span className="truncate text-[calc(14.4px*var(--app-text-scale,1))] font-bold leading-tight text-[var(--c-text-title)]">{config.name || config.provider}</span>
-                                <span className="menu-desc truncate">{config.defaultVoice || config.model || config.provider || "未设置音色"}</span>
+                                <span className="menu-desc truncate">{config.defaultVoice || config.model || (config.provider === "SiliconFlow" ? config.sttModel || "未填识别模型" : "") || config.provider || "未设置音色"}</span>
                             </div>
                             <div className="flex gap-2 shrink-0 items-center justify-end">
                                 <button
@@ -975,6 +1003,30 @@ export function VoiceSettings() {
                                                         placeholder="whisper-1（留空使用默认）"
                                                     />
                                                     <span className="menu-desc ml-1">通话「按住说话」用它把录音转成文字（非 iOS 设备生效），走同一个接口地址与密钥</span>
+                                                </div>
+                                            </>
+                                        )}
+
+                                        {config.provider === "SiliconFlow" && (
+                                            <>
+                                                <div className="flex flex-col gap-1">
+                                                    <label className="menu-desc ml-1">接口地址 (Base URL)</label>
+                                                    <Input
+                                                        type="text"
+                                                        value={config.baseUrl || SILICONFLOW_STT_BASE_URL}
+                                                        onChange={(e) => updateConfig(config.id, { baseUrl: e.target.value })}
+                                                        placeholder={SILICONFLOW_STT_BASE_URL}
+                                                    />
+                                                </div>
+                                                <div className="flex flex-col gap-1">
+                                                    <label className="menu-desc ml-1">识别模型 (STT Model)</label>
+                                                    <Input
+                                                        type="text"
+                                                        value={config.sttModel || ""}
+                                                        onChange={(e) => updateConfig(config.id, { sttModel: e.target.value })}
+                                                        placeholder="FunAudioLLM/SenseVoiceSmall（留空使用默认）"
+                                                    />
+                                                    <span className="menu-desc ml-1">只把「按住说话」的录音转成文字。它不负责发声：角色音色仍由绑定的 TTS 配置决定；TTS 一挂，识别还能靠它兜住</span>
                                                 </div>
                                             </>
                                         )}

@@ -14,14 +14,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
-import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
@@ -41,7 +38,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -289,6 +285,18 @@ class CallOverlayService : Service() {
             val instance = liveInstance ?: return
             if (instance.micTypeAttached) return
             instance.main.post { runCatching { instance.attachForeground() } }
+        }
+
+        /**
+         * 浮窗「按住说话」转写结果回填（网页调 AndroidShell.setOverlayReplyDraft）。
+         *
+         * 只写进输入框，不自动发送：转写难免有错字，用户得看一眼、改一改再发。
+         * 返回 false 表示当前没有活着的浮窗实例（通话已结束）。
+         */
+        fun fillReplyDraft(text: String): Boolean {
+            val instance = liveInstance ?: return false
+            instance.main.post { instance.applyReplyDraft(text) }
+            return true
         }
 
         /**
@@ -673,15 +681,18 @@ class CallOverlayService : Service() {
     private var replyMic: Button? = null
     private var replyClose: Button? = null
     /**
-     * 浮窗「按住说话」用的系统语音识别。
+     * 浮窗「按住说话」：原生只负责录音，转写交给网页。
      *
-     * 不走网页那套云端转写：浮窗是后台服务，网页的 STT 配置（apiKey/baseUrl）
-     * 存在 WebView 的 localStorage 里，原生读不到；而 SpeechRecognizer 由系统
-     * 语音服务代收音频，不需要任何密钥。识别出的文字照旧走 ShellBus 的 reply
-     * 事件，网页按「用户发言」处理，和手打发送完全同一条路径。
+     * 以前是直接开系统 SpeechRecognizer，等于绕开用户在网页里配置的识别方案
+     * （硅基流动 / OpenAI）；用户明确不要这种「系统自己转一段字塞进来」的方式。
+     * 现在改成：按住录一段 m4a，松手把音频经 ShellBus 的 dictate 事件交给网页，
+     * 网页按「语音转文字」绑定逐条试云端识别，转完调用
+     * AndroidShell.setOverlayReplyDraft 回填输入框——只回填，不自动发送。
      */
-    private var micRecognizer: SpeechRecognizer? = null
-    private var micGeneration = 0
+    private var micRecorder: MediaRecorder? = null
+    private var micFile: File? = null
+    /** 已把音频交给网页、等它转写回填中（期间不接新的一次录音） */
+    private var micAwaitReply = false
     private var micPressedAt = 0L
     /** 回复条自己的位置（可拖动），与通话小窗各记各的 */
     private var replyBarX = 0
@@ -1151,8 +1162,8 @@ class CallOverlayService : Service() {
             setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { submitReply() }
         }
-        // 「按住说话」：浮窗被拖到别处时懒得打字，按住说、松手就发。
-        // 用触摸事件而不是点击事件：ACTION_DOWN 开始听、ACTION_UP 停止并等结果。
+        // 「按住说话」：浮窗被拖到别处时懒得打字，按住说、松手交给网页转写。
+        // 用触摸事件而不是点击事件：ACTION_DOWN 开始录音、ACTION_UP 停下并把音频上行。
         val mic = Button(this).apply {
             text = "按住说话"
             textSize = 12f
@@ -1350,16 +1361,16 @@ class CallOverlayService : Service() {
         }
     }
 
-    /** 兜底：系统有时候不回 onResults，8 秒后自动放弃，别让按钮一直挂在「识别中…」 */
-    private val micTimeout = Runnable {
-        if (micRecognizer != null) {
-            finishOverlayDictation()
-            toast("没听清，再说一次")
-        }
+    /** 兜底：网页那边（网络断、密钥不对、没配识别方案）一直不回填，20 秒后把按钮复位 */
+    private val micReplyTimeout = Runnable {
+        if (!micAwaitReply) return@Runnable
+        micAwaitReply = false
+        replyMic?.text = "按住说话"
+        toast("识别没成功，再说一次")
     }
 
     private fun startOverlayDictation() {
-        if (micRecognizer != null) return
+        if (micRecorder != null || micAwaitReply) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -1367,119 +1378,105 @@ class CallOverlayService : Service() {
             ShellBus.dispatchOverlayEvent("needPermission")
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            toast("这台手机没有可用的系统语音识别，先打字吧")
+        // 转写要靠网页里配置的识别方案，网页不在就录了也没人转
+        if (!ShellBus.isWebAlive()) {
+            toast("网页没在运行，识别不了，先打字吧")
             return
         }
-        micGeneration += 1
-        val generation = micGeneration
-        // 安卓 13+ 优先离线识别：不联网、出字快，也不受后台网络限制影响。
-        // 注意 isOnDeviceRecognitionAvailable 是 API 33 才有的，不能拿 S(31) 判。
-        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
-        val recognizer = runCatching {
-            if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-            else SpeechRecognizer.createSpeechRecognizer(this)
-        }.getOrNull()
-        if (recognizer == null) {
-            toast("语音识别启动失败")
+        // 16k 单声道 AAC：语音识别模型的标配，体积也小（30 秒约 120KB）
+        val file = File(cacheDir, "overlay-dictate.m4a")
+        val recorder = try {
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(16000)
+            r.setAudioEncodingBitRate(32000)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+            r
+        } catch (error: Throwable) {
+            // prepare/start 失败通常是麦克风被别的 App 占着
+            runCatching { file.delete() }
+            toast("录音启动失败：" + (error.message ?: "麦克风被占用"))
             return
         }
-        micRecognizer = recognizer
+        micRecorder = recorder
+        micFile = file
         micPressedAt = System.currentTimeMillis()
-        replyMic?.text = "松开发送"
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            private fun stillCurrent(): Boolean = generation == micGeneration
-
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                if (!stillCurrent()) return
-                // 边听边显示：让用户看见系统真在听，识别偏了能立刻松手重说。
-                val text = partialResults
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                if (text.isNotEmpty()) replyInput?.setText(text)
-            }
-
-            override fun onResults(results: Bundle?) {
-                if (!stillCurrent()) return
-                val text = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                finishOverlayDictation()
-                if (text.isEmpty()) {
-                    toast("没听清，再说一次")
-                    return
-                }
-                replyInput?.setText(text)
-                // 复用原来的发送路径：落聊天记录、触发角色回复、条自动收起
-                submitReply()
-            }
-
-            override fun onError(error: Int) {
-                if (!stillCurrent()) return
-                finishOverlayDictation()
-                val message = when (error) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "麦克风权限被拒绝"
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "系统语音识别网络错误"
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清，再说一次"
-                    SpeechRecognizer.ERROR_AUDIO -> "录音出错"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别正忙，稍后再试"
-                    SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "系统语音识别服务出错"
-                    else -> "语音识别失败（$error）"
-                }
-                toast(message)
-            }
-        })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-        }
-        val started = runCatching { recognizer.startListening(intent) }.isSuccess
-        if (!started) {
-            finishOverlayDictation()
-            toast("语音识别启动失败")
-        }
+        replyMic?.text = "松开识别"
     }
 
-    /** 松手：太短的当误触丢掉，够长的停止录音等结果。 */
+    /** 松手：太短的当误触丢掉，够长的停下，把音频交给网页转写。 */
     private fun endOverlayDictation() {
-        val recognizer = micRecognizer ?: return
+        val recorder = micRecorder ?: return
         if (System.currentTimeMillis() - micPressedAt < 400L) {
             finishOverlayDictation()
             toast("说话太短，按住多说一会儿")
             return
         }
         replyMic?.text = "识别中…"
-        runCatching { recognizer.stopListening() }
-        main.postDelayed(micTimeout, 8_000L)
+        micRecorder = null
+        // 录得太短时 stop 会抛 RuntimeException，release 必须照做
+        runCatching { recorder.stop() }
+        runCatching { recorder.release() }
+        val file = micFile
+        micFile = null
+        val bytes = runCatching {
+            file?.takeIf { it.exists() && it.length() > 0L }?.readBytes()
+        }.getOrNull()
+        runCatching { file?.delete() }
+        if (bytes == null || bytes.isEmpty()) {
+            replyMic?.text = "按住说话"
+            toast("没录到声音，再说一次")
+            return
+        }
+        micAwaitReply = true
+        // 音频走 ShellBus 事件上行：网页收到后按「语音转文字」绑定识别，
+        // 再用 AndroidShell.setOverlayReplyDraft 把文字回填到输入框。
+        ShellBus.dispatchOverlayEvent(
+            "dictate",
+            JSONObject()
+                .put("audio", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                .put("mime", "audio/mp4")
+                .put("callId", currentCallId),
+        )
+        main.postDelayed(micReplyTimeout, 20_000L)
     }
 
     /** 拖动条身等打断场景：直接取消，不留 toast。 */
     private fun cancelOverlayDictation() = finishOverlayDictation()
 
     private fun finishOverlayDictation() {
-        micGeneration += 1
-        main.removeCallbacks(micTimeout)
-        val recognizer = micRecognizer
-        micRecognizer = null
-        replyMic?.text = "按住说话"
-        if (recognizer != null) {
-            runCatching { recognizer.cancel() }
-            runCatching { recognizer.destroy() }
+        micAwaitReply = false
+        main.removeCallbacks(micReplyTimeout)
+        val recorder = micRecorder
+        micRecorder = null
+        if (recorder != null) {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
         }
+        runCatching { micFile?.delete() }
+        micFile = null
+        replyMic?.text = "按住说话"
+    }
+
+    /** 网页转写完成后的回填：只写进输入框，不自动发送。 */
+    private fun applyReplyDraft(text: String) {
+        micAwaitReply = false
+        main.removeCallbacks(micReplyTimeout)
+        replyMic?.text = "按住说话"
+        val input = replyInput ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            // 空串有两种来路：真没听清，或者网页那边根本没配「语音转文字」
+            toast("没识别出文字，检查「语音转文字」绑定后再说一次")
+            return
+        }
+        input.setText(clean)
+        input.setSelection(clean.length)
     }
 }
