@@ -1,5 +1,6 @@
 // lib/tts-service.ts — 语音合成服务
 
+import { createCallPcmOutput, readCallPcm } from './call-pcm';
 import { splitCallSpeech, playCallSpeechUnits } from "./call-speech";
 import { stripActionsForSpeech } from "./speech-text";
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
@@ -41,7 +42,7 @@ export async function synthesizeSpeech(
     voiceConfig: VoiceApiConfig,
     options?: { emotion?: string; signal?: AbortSignal },
 ): Promise<Blob | null> {
-    text = stripActionsForSpeech(text);
+    text = stripActionsForSpeech(text, voiceConfig.provider === 'Minimax' && /^speech-2\.8-(hd|turbo)$/i.test(voiceConfig.model?.trim() || ''));
     if (!text.trim()) return null;
 
     const provider = voiceConfig.provider;
@@ -143,7 +144,7 @@ function normalizeMinimaxVolume(vol: number | undefined): number {
     return Math.min(MINIMAX_VOL_MAX, Math.max(MINIMAX_VOL_MIN, Math.round(vol * 10) / 10));
 }
 
-async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?: string, signal?: AbortSignal): Promise<Blob | null> {
+function minimaxRequest(text: string, config: VoiceApiConfig, emotion?: string, signal?: AbortSignal, pcm = false) {
     if (!config.apiKey) throw new Error("Minimax API Key 未配置");
 
     const baseUrl = (config.baseUrl || "https://api.minimaxi.com/v1").replace(/\/$/, "");
@@ -158,7 +159,7 @@ async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?:
         voiceSetting.emotion = normalizedEmotion;
     }
 
-    const response = await fetchWithTimeout(`${baseUrl}/t2a_v2`, {
+    const init: RequestInit = {
         method: "POST",
         signal,
         headers: {
@@ -168,20 +169,26 @@ async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?:
         body: JSON.stringify({
             model: config.model || "speech-01-turbo",
             text,
-            stream: false,
+            stream: pcm,
+            ...(pcm ? { output_format: 'hex', stream_options: { exclude_aggregated_audio: false } } : {}),
             ...(config.languageBoost ? { language_boost: config.languageBoost } : {}),
             voice_setting: voiceSetting,
             // 44100/256k 是 Minimax 支持的最高档;之前 32000/128k 会把 hd 模型
             // 的输出压闷(用户反馈"声音糊"),各模型均支持该档位。
-            audio_setting: {
+            audio_setting: pcm ? { sample_rate: 44100, channel: 1, format: 'pcm' } : {
                 sample_rate: 44100,
                 bitrate: 256000,
                 format: "mp3",
                 channel: 1,
             },
         }),
-    });
+    };
+    return { url: `${baseUrl}/t2a_v2`, init };
+}
 
+async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?: string, signal?: AbortSignal): Promise<Blob | null> {
+    const { url, init } = minimaxRequest(text, config, emotion, signal);
+    const response = await fetchWithTimeout(url, init);
     if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.base_resp?.status_msg || `Minimax API 请求失败 (${response.status})`);
@@ -632,13 +639,13 @@ export async function combineCallAudio(clips: Blob[]): Promise<Blob | null> {
 
 /** Play confirmed call text in sentence units and retain exact clips for replay.
  * Explicit spatial routes remain one clip so their motion does not restart.
- * This overlaps synthesis with playback, not raw model deltas or PCM streaming.
+ * Plain MiniMax 2.8 calls can play PCM as it arrives. Other calls prefetch clips.
  */
 export function playCallSpeech(
     text: string,
     config: VoiceApiConfig,
     play: (blob: Blob) => { promise: Promise<void>; abort: () => void },
-    options?: { signal?: AbortSignal; preserveWhole?: boolean; enabled?: () => boolean; onPlayed?: (clip: Blob) => void },
+    options?: { signal?: AbortSignal; preserveWhole?: boolean; streamAudio?: boolean; enabled?: () => boolean; onPlayed?: (clip: Blob) => void },
 ): { promise: Promise<Blob[]>; abort: () => void } {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -651,7 +658,41 @@ export function playCallSpeech(
     const grouped: string[] = [];
     for (let i = 0; i < sentences.length; i += size) grouped.push(sentences.slice(i, i + size).join(" "));
     const units = options?.preserveWhole ? [text].filter(t => t.trim()) : grouped;
-    const promise = playCallSpeechUnits({
+    const ctx = options?.streamAudio && !options.preserveWhole && config.provider === 'Minimax'
+        && /^speech-2\.8-(hd|turbo)$/i.test(config.model?.trim() || '') ? getAudioContext() : null;
+    const run = async () => {
+        if (controller.signal.aborted || options?.enabled?.() === false) throw new DOMException('播放已停止', 'AbortError');
+        if (ctx) {
+            const watchdog = setTimeout(abort, TTS_TIMEOUT_MS);
+            const gain = ctx.createGain();
+            gain.gain.value = _ttsVolume;
+            gain.connect(ctx.destination);
+            _activeGain = gain;
+            const output = createCallPcmOutput(ctx, 44100, gain, controller.signal);
+            try {
+                // No additional request if the provider fails or returns a partial stream.
+                if (ctx.state === 'suspended') {
+                    await Promise.race([ctx.resume().catch(() => {}), new Promise(resolve => setTimeout(resolve, 350))]);
+                }
+                if (controller.signal.aborted) throw new DOMException('播放已停止', 'AbortError');
+                if (ctx.state === 'running') {
+                    const cleaned = stripActionsForSpeech(text, true);
+                    if (!cleaned) return [];
+                    const { url, init } = minimaxRequest(cleaned, config, undefined, controller.signal, true);
+                    const response = await fetch(url, init);
+                    const wav = await readCallPcm(response, controller.signal, 44100, output.push);
+                    await output.wait();
+                    options?.onPlayed?.(wav);
+                    return [wav];
+                }
+            } finally {
+                clearTimeout(watchdog);
+                output.stop();
+                gain.disconnect();
+                if (_activeGain === gain) _activeGain = null;
+            }
+        }
+        return playCallSpeechUnits({
         units,
         signal: controller.signal,
         synthesize: async (unit, signal) => {
@@ -663,7 +704,9 @@ export function playCallSpeech(
             return play(blob);
         },
         onPlayed: options?.onPlayed,
-    }).catch(error => { abort(); throw error; }).finally(() => {
+        });
+    };
+    const promise = run().catch(error => { abort(); throw error; }).finally(() => {
         options?.signal?.removeEventListener("abort", abort);
     });
     return { promise, abort };

@@ -5578,7 +5578,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                                     const vc = resolveVoiceConfig(charId);
                                     if (!vc) throw new Error("未绑定语音配置");
                                     const { stripActionsForSpeech } = await import("@/lib/speech-text");
-                                    const speechText = stripActionsForSpeech(text);
+                                    const speechText = stripActionsForSpeech(text, true);
                                     if (!speechText) throw new Error("这条消息只有动作描写，没有可朗读的台词");
                                     const blob = await synthesizeSpeech(speechText, vc);
                                     if (!blob) throw new Error("合成失败");

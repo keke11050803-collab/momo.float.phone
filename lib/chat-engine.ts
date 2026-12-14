@@ -718,12 +718,21 @@ function parseSseEvents(buffer: string): { events: string[]; rest: string } {
     };
 }
 
-function createStreamingTimestampStripper() {
+function createStreamingTimestampStripper(lowLatency = false) {
     const tailLength = 64;
     let pending = "";
     return {
         push(text: string): string {
             pending += text;
+            if (lowLatency) {
+                // Only an unfinished parenthesis can still become a timestamp.
+                const open = Math.max(pending.lastIndexOf('('), pending.lastIndexOf('（'));
+                const closed = Math.max(pending.lastIndexOf(')'), pending.lastIndexOf('）'));
+                const end = open > closed ? open : pending.length;
+                const stable = pending.slice(0, end);
+                pending = pending.slice(end);
+                return stripHallucinatedTimestamps(stable);
+            }
             if (pending.length <= tailLength) return "";
             let emitEnd = pending.length - tailLength;
             const nearbyParen = pending.lastIndexOf("(", emitEnd);
@@ -765,6 +774,7 @@ async function readSseStream(
     providerKind: ChatCompletionStreamResult["providerKind"],
     callbacks?: ChatCompletionStreamCallbacks,
     stripTimestamps = true,
+    lowLatency = false,
 ): Promise<{ content: string; rawResponse: string }> {
     if (!response.body) throw new ChatEngineError("流式响应没有 body。");
     const reader = response.body.getReader();
@@ -776,7 +786,7 @@ async function readSseStream(
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
     // 否则模型在末尾写机括标记行（〔记〕这类）时，整行都压在扣留窗里，看起来像卡死。
     const contentStripper = stripTimestamps
-        ? createStreamingTimestampStripper()
+        ? createStreamingTimestampStripper(lowLatency)
         : { push: (text: string) => text, flush: () => "" };
 
     // 容错解析：中转把长 JSON 行切开时做碎片重组，不再静默丢增量（见 sse-json.ts）
@@ -881,7 +891,7 @@ export async function sendLLMStreamRequest(
                 await (pluginCallbacks ?? callbacks)?.onReasoningDelta?.(text);
             },
         };
-        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip);
+        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip, options?.appTags?.includes('voice'));
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
         }

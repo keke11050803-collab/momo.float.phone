@@ -87,18 +87,24 @@ export function createCallSentencePublisher(publish: (text: string) => void | Pr
             buffer += delta;
             if (held) return;
             while (buffer) {
-                // A bilingual pipe or a route may arrive after punctuation.
-                // Wait for a complete line and inspect it before publishing.
+                // Keep one visible character of lookahead for a pipe, closing
+                // quote, another punctuation mark or metadata split across deltas.
                 const newline = buffer.indexOf("\n");
-                if (newline < 0) return;
-                const end = newline + 1;
+                const first = splitCallSpeech(buffer)[0];
+                const boundary = first ? buffer.indexOf(first) + first.length : 0;
+                const next = buffer.slice(boundary).trimStart();
+                const inline = boundary > 0 && (newline < 0 || boundary < newline)
+                    && /[。！？!?.][”’"」』]*$/.test(first) && /^[\p{L}\p{N}“「『]/u.test(next);
+                if (!inline && newline < 0) return;
+                const end = inline ? boundary : newline + 1;
                 const raw = buffer.slice(0, end);
                 if (!raw.trim()) {
                     published += raw;
                     buffer = buffer.slice(end);
                     continue;
                 }
-                if (/[\[\]【】<>（）()*|@`\\]/.test(raw)) { held = true; return; }
+                const plain = raw.replace(/\((?:breath|chuckle|laughs|sighs|inhale|exhale|gasps)\)/gi, '');
+                if (/[\[\]【】<>（）()*|｜@`\\{}]/.test(plain) || /^\s*(?:旁白|动作|action|narration)\s*[：:]/i.test(plain)) { held = true; return; }
                 if (/^\s*(?:EN|ZH)\s*[:：]/i.test(raw)) { held = true; return; }
                 if (!/[。！？!?.][”’"」』]*\s*$/.test(raw)) { held = true; return; }
                 // Publish only after successful delivery. The caller owns the

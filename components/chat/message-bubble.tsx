@@ -2619,7 +2619,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     const bilingual = splitBilingualText(text);
     const speechText = msg.role === "user"
         ? (bilingual?.original || text)
-        : stripActionsForSpeech(bilingual?.original || text);
+        : stripActionsForSpeech(bilingual?.original || text, true);
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
     const needsResynthesis = msg.role !== "user" && synthesizedFromText !== speechText;
     // 本地双耳播放的停止句柄：Web Audio 没有 <audio> 元素可掐，靠它来停

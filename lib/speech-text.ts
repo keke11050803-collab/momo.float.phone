@@ -3,7 +3,12 @@ import { extractSpatialRoute } from "./spatial-route";
 // Stage directions can appear inline and can contain nested brackets.
 const ACTION = /exhal(?:e|es|ing)|inhal(?:e|es|ing)|breath(?:ing)?|chuckl(?:e|es|ing)|laugh(?:s|ing)?|sigh(?:s|ing)?|whisper(?:s|ing)?|gasp(?:s|ing)?|喘息|轻笑|叹气|低声|耳语|动作|旁白|抬手|伸手|抬起|低头|抬头|侧头|偏头|歪头|转头|摇头|点头|闭眼|眨眼|垂眸|抬眸|目光|眼神|嘴角|唇角|嗓音|语气|声音.{0,8}(?:低|轻|哑|柔)|靠近|凑近|贴近|俯身|起身|转身|走到|绕到|退后|抱住|搂住|揽住|握住|牵起|摸了|摸摸|揉了|揉揉|亲了|吻了|吻上|呼吸|笑了|笑着|笑出|笑意|温柔地|轻轻地|缓缓地/i;
 
-function stripBrackets(text: string): string {
+// Only exact MiniMax interjections are preserved, never arbitrary stage directions.
+const interjections = new Set('laughs chuckle coughs clear-throat groans breath pant inhale exhale gasps sniffs sighs snorts burps lip-smacking humming hissing emm sneezes'.split(' '));
+export function removeSpeechTags(text: string): string {
+    return text.replace(/[（(]\s*([a-z-]+)\s*[)）]/gi, (raw, tag: string) => interjections.has(tag.toLowerCase()) ? '' : raw);
+}
+function stripBrackets(text: string, keepTags: boolean): string {
     const closing: Record<string, string> = { "(": ")", "（": "）", "[": "]", "【": "】" };
     let output = "";
     for (let i = 0; i < text.length; i++) {
@@ -22,7 +27,10 @@ function stripBrackets(text: string): string {
         const nextNewline = text.indexOf("\n", end);
         const lineEnd = nextNewline < 0 ? text.length : nextNewline;
         const standalone = !text.slice(lineStart, i).trim() && !text.slice(end, lineEnd).trim();
-        if (!standalone && !ACTION.test(inner)) output += text[i] + stripBrackets(inner) + close;
+        const tag = inner.trim().toLowerCase();
+        if (interjections.has(tag)) {
+            if (keepTags && (close === ')' || close === '）')) output += `(${tag})`;
+        } else if (!standalone && !ACTION.test(inner)) output += text[i] + stripBrackets(inner, false) + close;
         i = end - 1;
     }
     return output;
@@ -30,18 +38,18 @@ function stripBrackets(text: string): string {
 
 /** Hide playback instructions while retaining visible character actions. */
 export function cleanCallDisplayText(text: string): string {
-    return extractSpatialRoute(text).text
+    return removeSpeechTags(extractSpatialRoute(text).text)
         .replace(/[（(\[【]\s*(?:breath(?:ing)?|exhal(?:e|es|ing)|inhal(?:e|es|ing)|chuckl(?:e|es|ing)|laugh(?:s|ing)?|sigh(?:s|ing)?|whisper(?:s|ing)?|gasp(?:s|ing)?)\s*[)）\]】]/gi, "")
         .replace(/[ \t]{2,}/g, " ")
         .trim();
 }
 
 /** Remove stage directions before synthesis. Display text remains unchanged. */
-export function stripActionsForSpeech(text: string): string {
+export function stripActionsForSpeech(text: string, keepTags = false): string {
     const cleaned = extractSpatialRoute(text).text
         .replace(/\*{1,2}[^*\n]+\*{1,2}/g, "")
         .replace(/<(?:action|narration|stage_direction)\b[^>]*>[\s\S]*?<\/(?:action|narration|stage_direction)>/gi, "");
-    return stripBrackets(cleaned)
+    return stripBrackets(cleaned, keepTags)
         .replace(/^[ \t]*(?:动作|旁白|action|narration)[：:][^\n]*/gim, "")
         .replace(/\n{3,}/g, "\n\n")
         .trim();

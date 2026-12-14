@@ -527,8 +527,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             const { cleanParts, messageIds, speechMessageIds } = processAIResponse(aiResponseText);
             // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
             const routeTag = takeRouteTag(cleanParts.join("\n"));
-            const displayText = routeTag.text;
-            const speechText = stripActionsForSpeech(stripBilingualForSpeech(displayText));
+            const displayText = cleanCallDisplayText(routeTag.text);
+            const speechText = stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true);
 
             if (!displayText) {
                 // 这轮角色没说出内容：通知自动搭话下次等更久，避免空转连发

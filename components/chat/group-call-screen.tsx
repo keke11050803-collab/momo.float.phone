@@ -285,7 +285,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
                 const routeTag = takeRouteTag(textParts.map(p => p.content).join("\n"));
                 const displayText = cleanCallDisplayText(routeTag.text);
-                const speechText = stripActionsForSpeech(stripBilingualForSpeech(displayText));
+                const speechText = stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true);
 
                 if (!displayText && !(statusPanel || innerMonologue)) continue;
 
