@@ -17,6 +17,7 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- 通话按住说话/语音条录音、视频通话摄像头（WebView getUserMedia 需要壳侧转授） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 导出文件写公共「下载」目录：Android 10+ 走 MediaStore 免权限，仅 8/9 需要 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"

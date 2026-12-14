@@ -1,6 +1,6 @@
 // 通话本地空间人声使用 Web Audio HRTF，路线解析与试听共用同一渲染。
 
-import { extractSpatialRoute, spatialTimeline, type SpatialPoint } from "./spatial-route";
+import { EAR_RADIUS, NEAR_RADIUS, extractSpatialRoute, spatialTimeline, type SpatialPoint } from "./spatial-route";
 
 export type BinauralPlace = "left" | "right" | "behind" | "front";
 
@@ -45,7 +45,7 @@ const ROUTE_TAG_RE = new RegExp(
 );
 const TOKEN_RE = new RegExp(`(${PLACE_WORDS})|(${NEAR_WORDS})|(${FAR_WORDS})`, "g");
 
-export type CallNearHint = "near" | "far" | null;
+export type CallNearHint = "near" | "approach" | "far" | null;
 
 /**
  * 从这句话里取出「@位置」走位标记，并从要朗读的文字里删掉——
@@ -57,12 +57,14 @@ export type CallNearHint = "near" | "far" | null;
  * 「贴到你耳边」「凑近一点」「在我耳边说」这种句子以前完全没人读，
  * 于是贴耳效果从来没触发过——用户听到的就是「没有贴耳的声音」。
  */
-const NEAR_TEXT_RE = /(?:耳边|耳畔|贴着|凑近|靠近|挨近|低语|耳语|气声|悄悄话)/;
+const NEAR_TEXT_RE = /(?:耳边|耳畔|贴着|贴近|贴紧|贴耳|贴[左右]耳|耳语)/;
+const APPROACH_TEXT_RE = /(?:凑近|靠近|挨近|低语|气声|悄悄话)/;
 const FAR_TEXT_RE = /(?:退开|退远|离远|拉开|远远地|远远的|老远)/;
 
 export function inferNearFromText(text: string): CallNearHint {
     if (FAR_TEXT_RE.test(text)) return "far";
     if (NEAR_TEXT_RE.test(text)) return "near";
+    if (APPROACH_TEXT_RE.test(text)) return "approach";
     return null;
 }
 
@@ -268,6 +270,30 @@ export function placeOfAngle(angle: number): BinauralPlace {
     return a < 45 || a >= 315 ? "front" : a < 135 ? "left" : a < 225 ? "behind" : "right";
 }
 
+/** Extra interaural level difference relative to the ordinary 80 cm HRTF.
+ * Approximate the ears as 17.5 cm apart. This stage adjusts only the opposite ear.
+ * The direction-only HRTF already supplies the arrival-time difference. */
+export function nearFieldBalance(side: number, radius: number): [number, number] {
+    if (radius >= 0.8 || Math.abs(side) < 1e-8) return [1, 1];
+    const ear = 0.0875;
+    const ratio = (r: number) => {
+        const common = r * r + ear * ear;
+        const offset = 2 * r * ear * Math.min(1, Math.abs(side));
+        return Math.sqrt((common - offset) / (common + offset));
+    };
+    const farEar = Math.min(1, ratio(Math.max(radius, EAR_RADIUS)) / ratio(0.8));
+    return side > 0 ? [1, farEar] : [farEar, 1];
+}
+
+/** A close-mic timbre cue, not a measured near-field HRTF. Fade it in only
+ * on the ear facing the source, inside the last 6 cm of the approach.
+ * Use a single serial path so there is no delayed duplicate of the voice. */
+export function earFocus(side: number, radius: number): [number, number] {
+    const t = Math.max(0, Math.min(1, (NEAR_RADIUS - radius) / (NEAR_RADIUS - EAR_RADIUS)));
+    const focus = t * t * (3 - 2 * t) * side * side;
+    return side > 0 ? [focus, 0] : [0, focus];
+}
+
 export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | null> {
     const mono = ctx.createGain();
     mono.channelCount = 1;
@@ -275,8 +301,7 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
     mono.channelInterpretation = "speakers";
     const panner = ctx.createPanner();
     panner.panningModel = "HRTF";
-    // Distance is represented geometrically, including near-ear positions.
-    // Keep output level independent of distance and leave the volume controls alone.
+    // Avoid global distance attenuation. Apply only the relative near-field cue below.
     panner.rolloffFactor = 0;
     panner.distanceModel = "inverse";
     const output = ctx.createGain();
@@ -284,6 +309,9 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
     const split = ctx.createChannelSplitter(2);
     const merge = ctx.createChannelMerger(2);
     const ears = [ctx.createBiquadFilter(), ctx.createBiquadFilter()];
+    const warmth = [ctx.createBiquadFilter(), ctx.createBiquadFilter()];
+    const presence = [ctx.createBiquadFilter(), ctx.createBiquadFilter()];
+    const balance = [ctx.createGain(), ctx.createGain()];
     mono.connect(panner);
     panner.connect(split);
     ears.forEach((filter, i) => {
@@ -291,14 +319,24 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
         filter.Q.value = 0.707;
         filter.frequency.value = 20000;
         split.connect(filter, i);
-        filter.connect(merge, 0, i);
+        warmth[i].type = "lowshelf";
+        warmth[i].frequency.value = 480;
+        warmth[i].gain.value = 0;
+        presence[i].type = "peaking";
+        presence[i].frequency.value = 3300;
+        presence[i].Q.value = 0.85;
+        presence[i].gain.value = 0;
+        filter.connect(warmth[i]);
+        warmth[i].connect(presence[i]);
+        presence[i].connect(balance[i]);
+        balance[i].connect(merge, 0, i);
     });
     merge.connect(output);
     return {
         input: mono, output,
-        dispose() { for (const node of [mono, panner, split, ...ears, merge, output]) node.disconnect(); },
+        dispose() { for (const node of [mono, panner, split, ...ears, ...warmth, ...presence, ...balance, merge, output]) node.disconnect(); },
         schedule(route, near, when, dur) {
-            const radius = near === "near" ? 0.18 : near === "far" ? 2 : 0.8;
+            const radius = near === "near" ? EAR_RADIUS : near === "approach" ? NEAR_RADIUS : near === "far" ? 2 : 0.8;
             const points = route.length ? route.map(step => typeof step === "object" ? step : { angle: toAngle(step), distance: radius }) : [{ angle: 0, distance: radius }];
             const now = Math.max(when, ctx.currentTime);
             // Listener looks toward -Z. Positive route angles are to the left.
@@ -306,23 +344,28 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
                 const theta = angle * Math.PI / 180;
                 const values = [-Math.sin(theta) * radius, 0, -Math.cos(theta) * radius];
                 // Near-ear head shadow changes the opposite ear's spectrum.
-                // No extra level boost, compression or saturation is applied.
                 const side = Math.sin(theta);
+                const focus = earFocus(side, radius);
+                const automate = (param: AudioParam, value: number) => {
+                    if (initial) param.setValueAtTime(value, time);
+                    else param.linearRampToValueAtTime(value, time);
+                };
+                const levels = nearFieldBalance(side, radius);
                 ears.forEach((filter, ear) => {
+                    automate(warmth[ear].gain, 4 * focus[ear]);
+                    automate(presence[ear].gain, -2.5 * focus[ear]);
+                    automate(balance[ear].gain, levels[ear]);
                     const opposite = Math.max(0, ear === 0 ? -side : side);
-                    const proximity = Math.max(0, Math.min(1, (0.8 - radius) / 0.62));
+                    const proximity = Math.max(0, Math.min(1, (0.8 - radius) / (0.8 - NEAR_RADIUS)));
                     const distantCutoff = 20000 * Math.pow(0.375, Math.max(0, Math.min(1, (radius - 0.8) / 1.2)));
                     const cutoff = distantCutoff * Math.pow(0.12, opposite * proximity);
-                    if (initial) filter.frequency.setValueAtTime(cutoff, time);
-                    else filter.frequency.linearRampToValueAtTime(cutoff, time);
+                    automate(filter.frequency, cutoff);
                 });
-                [panner.positionX, panner.positionY, panner.positionZ].forEach((param, i) => {
-                    if (initial) param.setValueAtTime(values[i], time);
-                    else param.linearRampToValueAtTime(values[i], time);
-                });
+                [panner.positionX, panner.positionY, panner.positionZ].forEach((param, i) => automate(param, values[i]));
             };
             [panner.positionX, panner.positionY, panner.positionZ].forEach(param => param.cancelScheduledValues(now));
             ears.forEach(filter => filter.frequency.cancelScheduledValues(now));
+            [...balance, ...warmth, ...presence].forEach(node => node.gain.cancelScheduledValues(now));
             // Initialize before the source starts. A future-only event leaves the
             // panner at its default (listener origin) for the first render blocks.
             position(points[0].angle, points[0].distance, ctx.currentTime, true);
@@ -332,6 +375,11 @@ export async function createMorphChain(ctx: AudioContext): Promise<MorphChain | 
                 const from = timeline[leg - 1], to = timeline[leg];
                 const delta = ((to.point.angle - from.point.angle) % 360 + 540) % 360 - 180;
                 const span = to.time - from.time;
+                if (delta === 0 && from.point.distance === to.point.distance) {
+                    // Anchor the end of a hold so the next ramp cannot start early.
+                    position(to.point.angle, to.point.distance, now + to.time, false);
+                    continue;
+                }
                 const steps = Math.max(1, Math.ceil(span / 0.025));
                 for (let i = 1; i <= steps; i++) {
                     const f = i / steps, smooth = f * f * (3 - 2 * f);

@@ -14,7 +14,7 @@ import { persistCallAudio, releaseCallAudioRef } from "@/lib/call-audio-storage"
 import { isBinauralEnabled } from "@/lib/binaural";
 import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
-import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
+import { resolveVoiceConfig, synthesizeSpeech, playCallSpeech, combineCallAudio, playCallAudioClips, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { takeRouteTag, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
 import { isCallRecordingSupported } from "@/lib/stt-cloud";
 import { useHoldToTalk } from "./use-hold-to-talk";
@@ -34,6 +34,7 @@ import { type CallAutoChatConfig, MAX_TURNS_LIMIT, MIN_INTERVAL_SECONDS, loadCal
 import { isShellEnvironment, stopShellCallOverlay } from "@/lib/shell-call-overlay";
 import { beginTurn, type TurnHandle } from "@/lib/turn-coordinator";
 import { useShellCallOverlay } from "./use-shell-call-overlay";
+import { callLanguageNote, type CallLanguages } from "@/lib/call-languages";
 import { useCallReplyQueue } from "./use-call-reply-queue";
 
 // ── Types ───────────────────────────────────────────
@@ -140,6 +141,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     const [isMuted, setIsMuted] = useState(false);
     const [inputMode, setInputMode] = useState<"voice" | "text">(() => androidTextInputOnly ? "text" : "voice");
     const [typedText, setTypedText] = useState("");
+    const [languages, setLanguages] = useState<CallLanguages>({ input: "zh", output: "default" });
+    const languagesRef = useRef(languages);
+    languagesRef.current = languages;
     const [bgImageResolved, setBgImageResolved] = useState<string | null>(null);
 
     // 通话是交互阻塞态：通话期间所有主动消息让路；挂断/卸载时 abort 当前通话 turn。
@@ -159,8 +163,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     // 已合成音频按字幕 id 缓存：重听直接放，不重复烧 TTS 额度。
     // 上限 20 段——一次长通话能攒下几十段，全留着内存扛不住，丢最旧的。
-    const audioCacheRef = useRef<Map<string, Blob>>(new Map());
-    const cacheAudio = (id: string, blob: Blob) => {
+    const audioCacheRef = useRef<Map<string, Blob | Blob[]>>(new Map());
+    const cacheAudio = (id: string, blob: Blob | Blob[]) => {
         const cache = audioCacheRef.current;
         cache.set(id, blob);
         while (cache.size > 20) {
@@ -502,6 +506,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Full conversation turn ──────────────────────
 
     const runConversationTurn = useCallback(async (userText?: string) => {
+        const turnLanguages = { ...languagesRef.current };
         // 用户开口：自动搭话重新计数（上限按「你开口后」重新算）
         if (userText) {
             autoTurnsRef.current = 0;
@@ -529,21 +534,16 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         }
 
         // 2. Switch to PROCESSING
+        stateRef.current = "PROCESSING";
         setCallState("PROCESSING");
         setInterimText("");
 
         try {
-            // 3. Generate AI response
-            const aiResponseText = flattenCompletionResult(await generateChatCompletion(session, messagesRef.current, {
-                appTags: ["chat", "voice"],
-                signal: callTurnRef.current?.signal,
-            }));
-
-            // Bail if call ended during generation
-            if (stateRef.current === "ENDED") return;
-
+            let spokenPrefix = "";
+            const deliver = async (responseText: string) => {
+                if (stateRef.current === "ENDED" || callTurnRef.current?.signal.aborted) return;
             // 4. Process response
-            const { cleanParts, messageIds, speechMessageIds } = processAIResponse(aiResponseText);
+            const { cleanParts, messageIds, speechMessageIds } = processAIResponse(responseText);
             // 角色可以在这句里写 @面前→左耳→右耳 指定走位：播的时候沿路线滑，
             // 但字幕和 TTS 都要把标记剔掉（不然会念出「左耳右耳」）。
             const routeTag = takeRouteTag(cleanParts.join("\n"));
@@ -554,7 +554,6 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 // 这轮角色没说出内容：下次等更久，避免空转连发
                 emptyAutoTurnsRef.current += 1;
                 scheduleNextAutoChat();
-                setCallState("IDLE");
                 return;
             }
 
@@ -567,44 +566,81 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // 6. TTS —— 缩成悬浮窗也照常播。
             // 原先这里遇到小窗直接静默返回，于是「正在生成时退出全屏」那句话
             // 永远没声音。用户要的是通话继续，语音就该继续。
+            stateRef.current = "AI_SPEAKING";
             setCallState("AI_SPEAKING");
 
             const voiceConfig = resolveVoiceConfig(session.contactId);
             if (voiceConfig && speechText) {
                 try {
-                    const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
+                    const completedClips: Blob[] = [];
+                    const playback = playCallSpeech(speechText, voiceConfig,
+                        blob => playCallAudio(blob, routeTag.route, routeTag.near, routeTag.points), {
+                            signal: callTurnRef.current?.signal,
+                            onPlayed: clip => {
+                                completedClips.push(clip);
+                                cacheAudio(subtitleId, [...completedClips]);
+                            },
+                            preserveWhole: Boolean(routeTag.route?.length || routeTag.points?.length),
+                            enabled: () => stateRef.current !== "ENDED",
+                        });
+                    audioAbortRef.current = playback.abort;
+                    const clips = await playback.promise;
+                    if (audioAbortRef.current === playback.abort) audioAbortRef.current = null;
                     if (stateRef.current === "ENDED") return;
-
-                    if (audioBlob) {
-                        // 存一份给「重听」用：不然每次重听都要重新调一次 TTS API，
-                        // 既慢又费额度。缓存满了自动丢最旧的（见 cacheAudio）。
-                        cacheAudio(subtitleId, audioBlob);
-                        // 落库留档：音频本体进媒体库，引用写进这条消息的 mediaData。
-                        // 缓存是内存临时品、挂断即失；落库之后「通话统计」才可能复听原音
-                        // ——宿主代播 voice.play 支持 media-store:// 引用，音频不过通信桥。
+                    cacheAudio(subtitleId, clips);
+                    // Keep the original-audio archive contract. A single clip can
+                    // be stored as before. Multi-clip archives use a lossless WAV
+                    // assembled from decoded clips, never concatenated MP3 files.
+                    const audioBlob = await combineCallAudio(clips);
+                    if (audioBlob && stateRef.current !== "ENDED") {
                         void persistCallAudio(audioBlob, {
-                            sessionId: session.id,
-                            characterId: session.contactId,
+                            sessionId: session.id, characterId: session.contactId,
                         }).then(ref => {
                             if (!ref) return;
-                            // 一轮可能出多段文本，而语音是整轮合一次：挂在第一段上。
                             const targetId = speechMessageIds[0];
-                            if (!targetId) return;
-                            const target = loadChatMessages(session.id).find(item => item.id === targetId);
-                            if (!target) return;
-                            updateChatMessage(targetId, {
+                            const target = targetId && loadChatMessages(session.id).find(item => item.id === targetId);
+                            if (!target) { void releaseCallAudioRef(ref); return; }
+                            updateChatMessage(target.id, {
                                 mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                             });
                         });
-                        const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near, routeTag.points);
-                        audioAbortRef.current = abort;
-                        await promise;
-                        audioAbortRef.current = null;
                     }
                 } catch (e) {
-                    console.warn("[VoiceCall] TTS failed:", e);
+                    audioAbortRef.current = null;
+                    if (stateRef.current !== "ENDED" && !(e instanceof DOMException && e.name === "AbortError")) {
+                        console.warn("[VoiceCall] TTS failed:", e);
+                        setSubtitles(prev => [...prev, {
+                            id: "tts-error-" + Date.now(), role: "assistant",
+                            text: "⚠️ 语音播放未完成，请重听或稍后再试。",
+                        }]);
+                    }
                 }
             }
+
+            };
+            const aiResponseText = flattenCompletionResult(await generateChatCompletion(session, messagesRef.current, {
+                appTags: ["chat", "voice"],
+                ephemeralSystemNote: callLanguageNote(turnLanguages.output),
+                signal: callTurnRef.current?.signal,
+            }, {
+                onCallSentence: turnLanguages.output !== "en" && !isBinauralEnabled() && resolveVoiceConfig(session.contactId) ? async text => {
+                    if (stateRef.current === "ENDED") return;
+                    await deliver(text);
+                    spokenPrefix += text;
+                    if (stateRef.current !== "ENDED") {
+                        stateRef.current = "PROCESSING";
+                        setCallState("PROCESSING");
+                    }
+                } : undefined,
+            }));
+            if (stateRef.current === "ENDED") return;
+            const fullText = aiResponseText.trimStart();
+            const prefix = spokenPrefix.trim();
+            if (prefix && !fullText.startsWith(prefix)) {
+                throw new Error("已朗读内容与最终回答不一致，本轮已停止。");
+            }
+            const remainingText = prefix ? fullText.slice(prefix.length).trim() : aiResponseText;
+            if (remainingText.trim()) await deliver(remainingText);
 
             if (stateRef.current !== "ENDED") {
                 emptyAutoTurnsRef.current = 0;
@@ -737,7 +773,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     }
                 }
             },
-        }, "zh-CN");
+        }, languagesRef.current.input === "en" ? "en-US" : "zh-CN");
 
         sttRef.current = stt;
 
@@ -818,8 +854,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         runConversationTurn();
     }, [callState, runConversationTurn]);
 
-    // 按住说话（非 iOS）：按下录音，松开转写后走对话轮
+    // 按住说话（非 iOS）：按下录音，松开转写后回填输入框
     const holdInput = useHoldToTalk({
+        language: languages.input,
         characterId: session.contactId,
         canStart: () => stateRef.current === "IDLE",
         onRecordingStart: () => {
@@ -843,11 +880,18 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         },
     });
 
+    useEffect(() => {
+        if (callState === "ENDED") holdInput.cancel();
+        else if ((minimized || inputMode !== "voice") && holdInput.recState !== "idle") holdInput.cancel("录音已取消");
+    }, [callState, minimized, inputMode, holdInput.recState, holdInput.cancel]);
+
     // ── Hangup ──────────────────────────────────────
 
     const handleHangup = useCallback(() => {
         // 挂断时收掉原生浮窗（安卓壳里）
         stopShellCallOverlay();
+        stateRef.current = "ENDED";
+        callTurnRef.current?.abort();
         setCallState("ENDED");
 
         // Stop any ongoing STT
@@ -927,13 +971,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         if (!cached && !voiceConfig) return;
         setReplayingId(sub.id);
         try {
-            let blob: Blob | null = cached ?? null;
+            let blob: Blob | Blob[] | null = cached ?? null;
             if (!blob && voiceConfig) {
                 blob = await synthesizeSpeech(text, voiceConfig);
                 if (blob) cacheAudio(sub.id, blob);
             }
             if (!blob) return;
-            const { promise, abort } = playCallAudio(blob, replayRoute, replayNear, sub.spatialRoute?.length ? sub.spatialRoute : replayPoints);
+            if (stateRef.current === "ENDED") return;
+            const { promise, abort } = playCallAudioClips(Array.isArray(blob) ? blob : [blob], clip => playCallAudio(clip, replayRoute, replayNear, sub.spatialRoute?.length ? sub.spatialRoute : replayPoints));
             audioAbortRef.current = abort;
             await promise;
             audioAbortRef.current = null;
@@ -1093,6 +1138,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     if (minimized) {
         return (
             <CallMiniWindow
+                characterId={session.contactId}
                 imageUrl={bgImageResolved || resolveChatCharacterAvatar(character) || null}
                 title={character.name}
                 meta={[callState === "ENDED" ? "通话已结束" : "语音通话", formatTime(callDuration)]}
@@ -1304,6 +1350,37 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     </div>
                 </div>
 
+                {callState !== "CONNECTING" && callState !== "ENDED" && (
+                    <div style={{ display: "flex", justifyContent: "center", gap: 12, padding: "8px 12px", color: "#fff" }}>
+                        <label style={{ fontSize: 12 }}>我说
+                            <select aria-label="我的通话语言" value={languages.input}
+                                style={{ color: "#111", marginLeft: 5, borderRadius: 6 }}
+                                onChange={event => {
+                                    const input = event.target.value as CallLanguages["input"];
+                                    languagesRef.current = { ...languagesRef.current, input };
+                                    setLanguages(languagesRef.current);
+                                    if (stateRef.current === "IDLE" && sttRef.current) {
+                                        sttRef.current.abort(); sttRef.current = null;
+                                        startListening();
+                                    }
+                                }}>
+                                <option value="zh">中文</option><option value="en">英文</option>
+                            </select>
+                        </label>
+                        <label style={{ fontSize: 12 }}>对方说
+                            <select aria-label="对方的通话语言" value={languages.output}
+                                style={{ color: "#111", marginLeft: 5, borderRadius: 6 }}
+                                onChange={event => {
+                                    languagesRef.current = { ...languagesRef.current, output: event.target.value as CallLanguages["output"] };
+                                    setLanguages(languagesRef.current);
+                                }}>
+                                <option value="default">跟随角色</option><option value="zh">中文</option><option value="en">英文＋中文释义</option>
+                            </select>
+                        </label>
+                    </div>
+                )}
+                <div style={{ textAlign: "center", fontSize: 11, opacity: .6 }}>语言切换从下一轮生效</div>
+
                 {/* Center: Avatar + connecting ring */}
                 <div className="flex-none flex justify-center items-center pt-[30px] pb-5">
                     <div className="relative flex items-center justify-center">
@@ -1465,7 +1542,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 {/* 按住说话提示/错误行 */}
                 {holdToTalk && inputMode === "voice" && callState !== "CONNECTING" && callState !== "ENDED" && (
                     <div className="text-center ts-12 opacity-80 px-5">
-                        {holdInput.recState === "recording" ? "松开发送"
+                        {holdInput.recState === "recording" ? "松开转文字"
                             : holdInput.recState === "transcribing" ? "识别中…"
                             : holdInput.error || "按住下方麦克风说话"}
                     </div>

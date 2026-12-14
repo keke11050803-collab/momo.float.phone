@@ -75,7 +75,7 @@ const spatial = load('lib/spatial-route.ts');
 const route = spatial.parseSpatialRoute('左后方远处→突然左耳贴近');
 assert.equal(route.length, 2);
 assert.equal(route[0].angle, 135); assert.equal(route[0].distance, 2);
-assert.equal(route[1].angle, 90); assert.equal(route[1].distance, 0.18);
+assert.equal(route[1].angle, 90); assert.equal(route[1].distance, 0.12);
 assert.equal(route[1].transition, 'quick');
 assert.equal(spatial.parseSpatialRoute('右后方0.3米')[0].angle, 225);
 assert.equal(spatial.parseSpatialRoute('37度2米')[0].angle, 37);
@@ -86,7 +86,42 @@ assert.equal(stripActionsForSpeech('@左后方远处→突然左耳贴近 (breat
 const timeline = spatial.spatialTimeline(route, 8);
 assert.equal(timeline[1].time, 0.25);
 assert.equal(timeline[timeline.length - 1].time, 8);
-const { takeRouteTag } = load('lib/binaural-rt.ts');
+const { takeRouteTag, nearFieldBalance, earFocus } = load('lib/binaural-rt.ts');
+for (const [side, angle, sign] of [['左', 90, 1], ['右', 270, -1]]) {
+    const ear = sign > 0 ? 0 : 1;
+    for (const tag of [`${side}耳贴近`, `${side}耳边`, `贴${side}耳`, `${side}耳畔`]) {
+        const result = takeRouteTag(`@${tag} 晚安`);
+        assert.equal(result.text, '晚安');
+        assert.equal(result.points[0].distance, 0.12);
+        assert.equal(result.points[0].angle, angle);
+    }
+    const journey = takeRouteTag(`@${side}边→突然${side}耳贴近→${side}边 晚安`);
+    assert.equal(journey.text, '晚安');
+    assert.equal(journey.points.map(p => p.distance).join(','), '0.8,0.12,0.8');
+    const approach = takeRouteTag(`@${side}边→${side}耳靠近→${side}耳贴近→${side}边 奶茶到了`);
+    assert.equal(approach.points.map(p => p.distance).join(','), '0.8,0.18,0.12,0.8');
+    assert.equal(approach.text, '奶茶到了');
+    assert.equal(spatial.parseSpatialRoute(`${side}耳0.01米`)[0].distance, 0.12);
+    assert.equal(earFocus(sign, 0.12)[ear], 1);
+    assert.equal(earFocus(sign, 0.12)[1-ear], 0);
+    assert.equal(earFocus(sign, 0.18).join(','), '0,0');
+    assert.equal(earFocus(0, 0.12).join(','), '0,0');
+    assert.ok(Math.abs(earFocus(sign, 0.15)[ear] - 0.5) < 1e-6);
+    const atEar = nearFieldBalance(sign, 0.12);
+    assert.equal(atEar[ear], 1);
+    assert.ok(atEar[1-ear] > 0.18 && atEar[1-ear] < 0.21);
+    const close = nearFieldBalance(sign, 0.18);
+    assert.equal(close[ear], 1);
+    assert.ok(close[1-ear] > 0.4 && close[1-ear] < 0.45);
+    assert.equal(nearFieldBalance(sign, 0.8).join(','), '1,1');
+    assert.equal(nearFieldBalance(0, 0.18).join(','), '1,1');
+    let prev = 0;
+    for (let cm = 12; cm <= 100; cm++) {
+        const level = nearFieldBalance(sign, cm / 100)[1-ear];
+        assert.ok(level >= prev && level <= 1);
+        prev = level;
+    }
+}
 assert.equal(takeRouteTag('@右后方远处→左耳贴近 晚安').points[0].angle, 225);
 async function checkSpatialInitialization() {
     const events = [];
@@ -97,13 +132,39 @@ async function checkSpatialInitialization() {
     });
     const node = () => ({ connect() {}, disconnect() {}, gain: param(), frequency: param(), Q: param() });
     const panner = { ...node(), positionX: param(), positionY: param(), positionZ: param() };
-    const ctx = { currentTime: 10, createGain: node, createPanner: () => panner,
-        createChannelSplitter: node, createChannelMerger: node, createBiquadFilter: node };
+    const gains = [], filters = [];
+    const ctx = { currentTime: 10, createGain() {
+        const g = node();
+        const trace = [];
+        g.gain.setValueAtTime = g.gain.linearRampToValueAtTime = (v, t) => trace.push([v, t]);
+        gains.push(trace);
+        return g;
+    }, createPanner: () => panner,
+        createChannelSplitter: node, createChannelMerger: node, createBiquadFilter() {
+            const filter = node();
+            filter.trace = [];
+            filter.gain.setValueAtTime = filter.gain.linearRampToValueAtTime = (v,t) => filter.trace.push([v,t]);
+            filters.push(filter);
+            return filter;
+        } };
     const { createMorphChain } = load('lib/binaural-rt.ts');
     const chain = await createMorphChain(ctx);
-    chain.schedule([{ angle: 90, distance: 0.18 }], null, 10.03, 3);
-    assert.ok(events.some(event => event.time === 10 && Math.abs(event.value + 0.18) < 1e-8),
+    chain.schedule(['left'], 'near', 10.03, 3);
+    assert.ok(events.some(event => event.time === 10 && Math.abs(event.value + 0.12) < 1e-8),
         'left-ear position must be initialized before playback starts');
+    const [left, right] = gains.slice(-2);
+    assert.equal(left[0][0], 1); assert.ok(right[0][0] < 0.21);
+    chain.schedule(spatial.parseSpatialRoute('左边→突然左耳贴近→左边'), null, 11, 4);
+    assert.ok(left.every(([v]) => v === 1));
+    assert.ok(right.some(([v,t]) => t === 11.25 && v < 0.21));
+    assert.ok(right.some(([v,t]) => t === 13 && v < 0.21));
+    assert.equal(right.at(-1)[0], 1);
+    for (const type of ['lowshelf', 'peaking']) {
+        const [near, other] = filters.filter(f => f.type === type);
+        assert.ok(near.trace.some(([v,t]) => t === 11.25 && Math.abs(v) > 0));
+        assert.ok(other.trace.every(([v]) => v === 0));
+        assert.ok(near.trace.at(-1)[0] === 0);
+    }
     chain.dispose();
 }
 checkSpatialInitialization().then(() => {

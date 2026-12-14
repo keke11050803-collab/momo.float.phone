@@ -21,8 +21,6 @@ const DEFAULT_STT_MODEL = "whisper-1";
 const SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1";
 const DEFAULT_SILICONFLOW_STT_MODEL = "FunAudioLLM/SenseVoiceSmall";
 const TRANSCRIBE_TIMEOUT_MS = 60_000;
-// 录音兜底上限：忘记松手/指针事件丢失时自动停，避免无限占用麦克风
-const MAX_RECORDING_MS = 60_000;
 
 export function toCloudSttConfig(config: VoiceApiConfig | undefined | null): CloudSttConfig | null {
     if (!config) return null;
@@ -82,117 +80,31 @@ export function resolveCloudSttConfig(characterId?: string, appId = "chat"): Clo
     return resolveCloudSttCandidates(characterId, appId)[0] ?? null;
 }
 
-export function isCallRecordingSupported(): boolean {
-    return typeof navigator !== "undefined"
-        && !!navigator.mediaDevices?.getUserMedia
-        && typeof MediaRecorder !== "undefined";
-}
+export { isCallRecordingSupported, startCallRecording, type ActiveCallRecording } from "./hold-recording";
 
-export type ActiveCallRecording = {
-    /** 松手：停止录音并返回音频（没录到内容返回 null）。 */
-    stop: () => Promise<Blob | null>;
-    /** 取消：丢弃已录内容，立即释放麦克风。 */
-    cancel: () => void;
-};
-
-/** 按下开始录音。resolve 时麦克风已经在录；权限被拒等失败会 reject。 */
-export async function startCallRecording(): Promise<ActiveCallRecording> {
-    if (!isCallRecordingSupported()) throw new Error("当前环境不支持录音");
-
-    let stream: MediaStream;
+/** A hold gesture authorizes only its bound recognition provider, never an unrelated saved key or a shared endpoint. */
+export async function transcribeBoundRecording(blob: Blob, signal: AbortSignal, characterId?: string, appId = "chat", language?: "zh" | "en"): Promise<string> {
+    if (signal.aborted) throw new Error("已取消转写");
+    const slot = resolveBinding(loadBindingConfig(), characterId, appId);
+    const selected = slot.sttConfigId || slot.voiceConfigId;
+    const config = selected ? toCloudSttConfig(loadVoiceConfigs().find(item => item.id === selected)) : null;
+    if (!config) throw new Error("已录音，请在绑定设置中选择可用的「语音转文字」方案");
     try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (error) {
-        // 保留真实错误名：NotAllowedError 是被拒/后台被禁，NotReadableError 是被别的
-        // App 占用，NotFoundError 是根本没设备。统一写成「权限被拒绝」会一直误判方向。
-        const name = (error as { name?: string } | null)?.name || "";
-        console.error("[stt] getUserMedia failed", name, (error as Error | null)?.message);
-        const reason = name === "NotAllowedError"
-            ? "被系统或网页拒绝（设置里已允许的话，把 App 切到前台再试：悬浮/后台时安卓不允许开麦）"
-            : name === "NotReadableError" || name === "TrackStartError"
-                ? "正被别的应用占用（录音、通话、录屏类），关掉它们再试"
-                : name === "NotFoundError" || name === "DevicesNotFoundError"
-                    ? "没找到可用的麦克风"
-                    : name === "SecurityError"
-                        ? "页面不是安全环境，不放行麦克风"
-                        : "录音设备启动失败";
-        throw new Error(`麦克风不可用：${reason}${name ? `（${name}）` : ""}`);
+        const text = await transcribeAudioBlob(blob, config, signal, language);
+        if (!text.trim()) throw new Error("未识别到文字");
+        return text.trim();
+    } catch (e) {
+        if (signal.aborted) throw e;
+        const detail = (e as Error)?.message || "";
+        const status = detail.match(/API 错误 (\d{3})/)?.[1];
+        if (status) throw new Error(`录音成功，转写服务返回 HTTP ${status}`);
+        if (detail.includes("超时") || detail === "未识别到文字") throw e;
+        throw new Error("录音成功，转写失败，请检查识别方案和网络");
     }
-
-    // 优先 opus：体积小、转写接口普遍支持
-    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
-        .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } });
-    let recorder: MediaRecorder;
-    try {
-        recorder = mime
-            ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
-            : new MediaRecorder(stream);
-    } catch (error) {
-        const name = (error as { name?: string } | null)?.name || "";
-        console.error("[stt] MediaRecorder failed", name, (error as Error | null)?.message);
-        try { stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
-        throw new Error(`录音器启动失败（${name || "未知错误"}）`);
-    }
-
-    const chunks: Blob[] = [];
-    let finished = false;
-    let cancelled = false;
-    let resolveStop: ((blob: Blob | null) => void) | null = null;
-
-    const releaseMic = () => {
-        try { stream.getTracks().forEach(track => track.stop()); } catch { /* ignore */ }
-    };
-
-    recorder.ondataavailable = event => {
-        if (event.data && event.data.size) chunks.push(event.data);
-    };
-    recorder.onstop = () => {
-        if (finished) return;
-        finished = true;
-        window.clearTimeout(maxTimer);
-        releaseMic();
-        if (cancelled) { resolveStop?.(null); return; }
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        resolveStop?.(blob.size > 0 ? blob : null);
-    };
-    recorder.onerror = () => {
-        if (finished) return;
-        finished = true;
-        window.clearTimeout(maxTimer);
-        releaseMic();
-        resolveStop?.(null);
-    };
-
-    const maxTimer = window.setTimeout(() => {
-        try { recorder.stop(); } catch { /* ignore */ }
-    }, MAX_RECORDING_MS);
-
-    try { recorder.start(); } catch (error) {
-        window.clearTimeout(maxTimer);
-        releaseMic();
-        throw error;
-    }
-
-    return {
-        stop: () => new Promise<Blob | null>(resolve => {
-            resolveStop = resolve;
-            if (finished) { resolve(null); return; }
-            try { recorder.stop(); } catch { recorder.onstop?.(new Event("stop") as never); }
-        }),
-        cancel: () => {
-            cancelled = true;
-            if (finished) return;
-            try { recorder.stop(); } catch {
-                finished = true;
-                window.clearTimeout(maxTimer);
-                releaseMic();
-            }
-        },
-    };
 }
 
 /** 调 OpenAI 兼容 /audio/transcriptions 把录音转文字。 */
-export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig, signal?: AbortSignal): Promise<string> {
+export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig, signal?: AbortSignal, language?: "zh" | "en"): Promise<string> {
     const type = (blob.type || "").toLowerCase();
     const ext = type.includes("mp4") ? "mp4"
         : type.includes("ogg") ? "ogg"
@@ -200,6 +112,7 @@ export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig, si
         : "webm";
     const form = new FormData();
     form.set("model", config.model);
+    if (language) form.set("language", language);
     form.set("file", blob, `speech.${ext}`);
 
     const controller = new AbortController();

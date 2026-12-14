@@ -358,6 +358,63 @@ class MainActivity : AppCompatActivity() {
     // 网页侧 getUserMedia（通话按住说话、语音条录音、视频通话摄像头）触发的
     // WebView 权限请求：先要系统运行时权限，拿到后再转授给页面。
     // 不实现 onPermissionRequest 时 WebView 会静默拒绝，页面永远拿不到麦克风。
+    private val holdMic by lazy { HoldRecorder(this, Handler(Looper.getMainLooper())) }
+    private var holdId: String? = null
+    private var holdReply: androidx.webkit.JavaScriptReplyProxy? = null
+    private val holdPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && !recoveryBoot) CallOverlayService.promoteMicForeground(this)
+        // Never open a microphone from the permission callback: the finger may already be up.
+    }
+
+    private fun finishHold(error: String? = null, keep: Boolean = false) {
+        val id = holdId ?: return
+        val target = holdReply
+        holdId = null
+        holdReply = null
+        val bytes = holdMic.finish(keep)
+        if (target == null || !isTrustedShellPage()) return
+        val result = JSONObject().put("id", id)
+        if (bytes != null) result.put("audio", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        else result.put("error", error ?: "原生录音未生成有效音频，请重新录制")
+        runCatching { target.postMessage(result.toString()) }
+    }
+
+    // WebMessage replies are scoped to the source document, including after navigation.
+    private fun installHoldMic(origin: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        WebViewCompat.addWebMessageListener(webView, "FloatHoldMic", setOf(origin)) { _, message, source, mainFrame, reply ->
+            if (!mainFrame || !isTrustedShellOrigin(source.toString()) || !isTrustedShellPage()) return@addWebMessageListener
+            val request = runCatching { JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
+            val id = request.optString("id")
+            if (!id.matches(Regex("[a-zA-Z0-9_-]{1,80}"))) return@addWebMessageListener
+            fun reject(reason: String) {
+                runCatching { reply.postMessage(JSONObject().put("id", id).put("error", reason).toString()) }
+            }
+            when (request.optString("op")) {
+                "start" -> {
+                    if (!ShellBus.hostForeground || !hasWindowFocus() || isFinishing || isDestroyed) {
+                        reject("请回到小坊前台再按住说话")
+                    } else if (holdId != null || HoldRecorder.busy) {
+                        reject("小坊已有录音或语音识别在运行")
+                    } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        reject("请允许小坊使用麦克风，授权后重新按住说话")
+                        runCatching { holdPermission.launch(Manifest.permission.RECORD_AUDIO) }
+                    } else {
+                        holdId = id
+                        holdReply = reply
+                        val limit = if (request.optBoolean("voiceMessage")) 180_000L else 60_000L
+                        val error = holdMic.start(limit + 2_000L) { finishHold(it) }
+                        if (error != null) finishHold(error)
+                        else runCatching { reply.postMessage(JSONObject().put("id", id).put("ready", true).toString()) }
+                            .onFailure { finishHold("录音页面已关闭") }
+                    }
+                }
+                "stop" -> if (holdId == id) finishHold(keep = true)
+                "cancel" -> if (holdId == id) finishHold("录音已取消")
+            }
+        }
+    }
+
     private val pendingWebPermissionRequests = mutableListOf<android.webkit.PermissionRequest>()
 
     private val webPermissionLauncher = registerForActivityResult(
@@ -1218,6 +1275,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         webView.addJavascriptInterface(SecureJavascriptBridge(ShellBridge()), "AndroidShellSecure")
         webView.addJavascriptInterface(SecureJavascriptBridge(PhoneWidgetBridge()), "PhoneWidgetSecure")
         val originRule = shellOriginRule()
+        if (originRule != null) installHoldMic(originRule)
         if (originRule != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             secureBridgeDocumentStartInstalled = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(webView, secureBridgeBootstrapScript(), setOf(originRule))
@@ -1235,6 +1293,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         ShellBus.webView = webView
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                finishHold("页面已切换")
                 trustedShellUrl = url ?: trustedShellUrl
                 if (!secureBridgeDocumentStartInstalled && isTrustedShellPage()) {
                     view.evaluateJavascript(secureBridgeBootstrapScript(), null)
@@ -1617,6 +1676,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
     override fun onStop() {
         super.onStop()
         ShellBus.hostForeground = false
+        finishHold("已切到后台，录音已取消")
         // 后台心跳：网页计时器会被冻结，靠原生线程驱动追发轮询
         // （Recovery 模式没有 WebView，不必白跑一个线程）
         if (!recoveryBoot) ShellHeartbeat.start()
@@ -1639,6 +1699,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
     }
 
     override fun onDestroy() {
+        finishHold("录音页面已关闭")
         runCatching { abandonCallAudioFocusInternal() }
         // Recovery mode intentionally returns before creating a WebView. Keep its
         // lifecycle safe: touching a lateinit WebView here would crash the recovery UI.
@@ -1671,6 +1732,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         val recognizer = nativeSpeechRecognizer
         nativeSpeechRecognizer = null
         if (recognizer != null) {
+            HoldRecorder.release(recognizer)
             runCatching { recognizer.cancel() }
             runCatching { recognizer.destroy() }
         }
@@ -1704,6 +1766,11 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         }.getOrNull()
         if (recognizer == null) {
             nativeSpeechError("unavailable", "系统语音识别启动失败")
+            return
+        }
+        if (!HoldRecorder.claim(recognizer)) {
+            runCatching { recognizer.destroy() }
+            nativeSpeechError("busy", "小坊正在录音")
             return
         }
         nativeSpeechRecognizer = recognizer
@@ -2963,6 +3030,11 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
          * 网页按用户配的识别方案（硅基流动 / OpenAI）转写，转完调这里回填输入框。
          * 传空串表示没听清，原生会提示重说。
          */
+        @JavascriptInterface
+        fun finishOverlayTranscript(id: String, text: String, error: String): Boolean =
+            if (error.isNotBlank()) CallOverlayService.fillReplyError(error, id)
+            else CallOverlayService.fillReplyDraft(text, id)
+
         @JavascriptInterface
         fun setOverlayReplyDraft(text: String): Boolean =
             runCatching { CallOverlayService.fillReplyDraft(text) }.getOrDefault(false)

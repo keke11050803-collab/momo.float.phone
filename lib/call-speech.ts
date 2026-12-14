@@ -1,0 +1,113 @@
+/** Sentence-level TTS prefetch. Contains no network or browser side effects. */
+export function splitCallSpeech(text: string): string[] {
+    const units: string[] = [];
+    const stack: string[] = [];
+    const pairs: Record<string, string> = { "(": ")", "（": "）", "[": "]", "【": "】", "<": ">" };
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (pairs[char]) stack.push(pairs[char]);
+        else if (stack.at(-1) === char) stack.pop();
+        if (stack.length) continue;
+        // English periods split only at a likely sentence boundary. Preserve
+        // decimals, initials, abbreviations and ellipses.
+        if (char === ".") {
+            const prefix = text.slice(start, i + 1);
+            if (!/\s+[A-Z“"\u4e00-\u9fff]/.test(text.slice(i + 1, i + 5))
+                || /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)|\b[A-Z]|\b(?:e\.g|i\.e))\.$/i.test(prefix)
+                || text[i - 1] === "." || text[i + 1] === ".") continue;
+        } else if (!/[。！？!?\n]/.test(char)) continue;
+        while (i + 1 < text.length && /[。！？!?\n”’"」』]/.test(text[i + 1])) i++;
+        const unit = text.slice(start, i + 1).trim();
+        if (unit) units.push(unit);
+        start = i + 1;
+    }
+    const tail = text.slice(start).trim();
+    if (tail) units.push(tail);
+    return units;
+}
+
+type Playback = { promise: Promise<void>; abort: () => void };
+
+/** One synthesis request at a time, at most one sentence ahead of playback. */
+export async function playCallSpeechUnits<T>(options: {
+    units: string[];
+    signal: AbortSignal;
+    synthesize: (text: string, signal: AbortSignal) => Promise<T | null>;
+    play: (clip: T) => Playback;
+    onPlayed?: (clip: T) => void;
+}): Promise<T[]> {
+    const { units, signal } = options;
+    const check = () => { if (signal.aborted) throw new DOMException("通话已取消", "AbortError"); };
+    const prepare = async (index: number) => {
+        check();
+        const clip = await options.synthesize(units[index], signal);
+        check();
+        if (clip === null) throw new Error("语音服务没有返回音频");
+        return clip;
+    };
+    // Settle prefetch rejections immediately, even while playback is pending.
+    const settle = (task: Promise<T>) => task.then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+    );
+    const clips: T[] = [];
+    let pending = units.length ? settle(prepare(0)) : null;
+    for (let i = 0; i < units.length; i++) {
+        check();
+        const result = await pending!;
+        if (!result.ok) throw result.error;
+        check();
+        const playback = options.play(result.value);
+        const cancelPlayback = () => playback.abort();
+        signal.addEventListener("abort", cancelPlayback, { once: true });
+        if (signal.aborted) cancelPlayback();
+        pending = !signal.aborted && i + 1 < units.length ? settle(prepare(i + 1)) : null;
+        try {
+            await playback.promise;
+            check();
+            clips.push(result.value);
+            options.onPlayed?.(result.value);
+        } finally {
+            signal.removeEventListener("abort", cancelPlayback);
+        }
+    }
+    return clips;
+}
+
+/** Only publishes plain sentences. A control marker holds the entire remaining
+ * suffix for the normal complete-response parser. No published prefix changes.
+ */
+export function createCallSentencePublisher(publish: (text: string) => void | Promise<void>) {
+    let buffer = "";
+    let published = "";
+    let held = false;
+    return {
+        async push(delta: string) {
+            buffer += delta;
+            if (held) return;
+            while (buffer) {
+                // A bilingual pipe or a route may arrive after punctuation.
+                // Wait for a complete line and inspect it before publishing.
+                const newline = buffer.indexOf("\n");
+                if (newline < 0) return;
+                const end = newline + 1;
+                const raw = buffer.slice(0, end);
+                if (!raw.trim()) {
+                    published += raw;
+                    buffer = buffer.slice(end);
+                    continue;
+                }
+                if (/[\[\]【】<>（）()*|@`\\]/.test(raw)) { held = true; return; }
+                if (/^\s*(?:EN|ZH)\s*[:：]/i.test(raw)) { held = true; return; }
+                if (!/[。！？!?.][”’"」』]*\s*$/.test(raw)) { held = true; return; }
+                // Publish only after successful delivery. The caller owns the
+                // persistence of delivered text even if later generation fails.
+                await publish(raw);
+                published += raw;
+                buffer = buffer.slice(end);
+            }
+        },
+        get published() { return published; },
+    };
+}

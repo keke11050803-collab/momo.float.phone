@@ -1,176 +1,141 @@
 "use client";
 
-// 通话「按住说话」共享逻辑（非 iOS 通话输入方案，三个通话界面共用）。
-// 按下开始录音，松开停止并送云端转写，太短视为误触直接丢弃。
-// 卸载时自动取消录音并释放麦克风。
-
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-    resolveCloudSttCandidates,
-    startCallRecording,
-    transcribeAudioBlob,
-    type ActiveCallRecording,
-} from "@/lib/stt-cloud";
-import { transcribeVoiceBlob } from "@/lib/stt-remote";
+import { startCallRecording, type ActiveCallRecording } from "@/lib/hold-recording";
+import { transcribeBoundRecording } from "@/lib/stt-cloud";
 
-export type HoldToTalkRecState = "idle" | "recording" | "transcribing";
-
-const MIN_RECORDING_MS = 400;
-
+export type HoldToTalkRecState = "idle" | "starting" | "recording" | "transcribing";
 export type HoldToTalkOptions = {
-    /** 用于按角色绑定解析识别配置 */
     characterId?: string;
     appId?: string;
-    /** 当前是否允许开始录音（如通话状态是否 IDLE） */
+    voiceMessage?: boolean;
+    language?: "zh" | "en";
     canStart: () => boolean;
-    /** 录音真正开始（麦克风已打开） */
     onRecordingStart?: () => void;
-    /** 松手后进入转写阶段 */
     onTranscribeStart?: () => void;
-    /** 转写成功，text 非空 */
-    onTranscript: (text: string) => void;
-    /** 录音/转写失败或被丢弃（太短、没声音）。UI 应回到待命态 */
+    onTranscript: (text: string, audio?: string) => void;
+    onUnrecognized?: (audio: string) => void;
     onError?: (message: string) => void;
 };
 
-export type HoldToTalkHandle = {
-    recState: HoldToTalkRecState;
-    error: string;
-    /** 铺到按钮上的指针事件（含防止长按弹菜单） */
-    pressHandlers: {
-        onPointerDown: (e: React.PointerEvent) => void;
-        onPointerUp: (e: React.PointerEvent) => void;
-        onPointerCancel: (e: React.PointerEvent) => void;
-        onContextMenu: (e: React.MouseEvent) => void;
-    };
+type Press = {
+    id: number;
+    controller: AbortController;
+    recording?: ActiveCallRecording;
+    startedAt: number;
+    released: boolean;
+    options: HoldToTalkOptions;
 };
 
-export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
+function dataUrl(blob: Blob, signal: AbortSignal): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        const abort = () => reader.abort();
+        signal.addEventListener("abort", abort, { once: true });
+        reader.onloadend = () => {
+            signal.removeEventListener("abort", abort);
+            if (typeof reader.result === "string") resolve(reader.result);
+            else reject(new Error("录音读取失败，请重录"));
+        };
+        reader.readAsDataURL(blob);
+    });
+}
+
+export function useHoldToTalk(options: HoldToTalkOptions) {
     const [recState, setRecState] = useState<HoldToTalkRecState>("idle");
     const [error, setError] = useState("");
-    const recordingRef = useRef<ActiveCallRecording | null>(null);
-    const startedAtRef = useRef(0);
-    const startingRef = useRef(false);
-    const busyRef = useRef(false);
-    const pressedRef = useRef(false);
-    const mountedRef = useRef(true);
-    const optionsRef = useRef(options);
-    optionsRef.current = options;
-
-    useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-            recordingRef.current?.cancel();
-            recordingRef.current = null;
-        };
-    }, []);
-
-    const fail = useCallback((message: string) => {
-        if (!mountedRef.current) return;
-        busyRef.current = false;
+    const current = useRef<Press | null>(null);
+    const cancel = useCallback((reason = "") => {
+        const press = current.current;
+        current.current = null;
+        press?.controller.abort();
         setRecState("idle");
-        setError(message);
-        optionsRef.current.onError?.(message);
+        setError(reason);
+        if (press && reason) press.options.onError?.(reason);
     }, []);
+    useEffect(() => {
+        const hide = () => { if (current.current) cancel("录音已取消"); };
+        const visibility = () => { if (document.hidden) hide(); };
+        document.addEventListener("visibilitychange", visibility);
+        window.addEventListener("pagehide", hide);
+        return () => {
+            document.removeEventListener("visibilitychange", visibility);
+            window.removeEventListener("pagehide", hide);
+            const press = current.current;
+            current.current = null;
+            press?.controller.abort();
+        };
+    }, [cancel]);
 
-    const handlePress = useCallback(async () => {
-        if (startingRef.current || recordingRef.current || busyRef.current) return;
-        if (!optionsRef.current.canStart()) return;
-        pressedRef.current = true;
+    async function start(id: number) {
+        if (current.current || !options.canStart()) return;
+        const press: Press = { id, controller: new AbortController(), startedAt: 0, released: false, options: { ...options } };
+        current.current = press;
         setError("");
-        startingRef.current = true;
+        setRecState("starting");
         try {
-            const recording = await startCallRecording();
-            startingRef.current = false;
-            if (!mountedRef.current || !pressedRef.current) { recording.cancel(); return; }
-            recordingRef.current = recording;
-            startedAtRef.current = Date.now();
+            const recording = await startCallRecording({
+                signal: press.controller.signal, voiceMessage: options.voiceMessage,
+                onFailure: message => { if (current.current === press) cancel(message); },
+            });
+            if (current.current !== press) { recording.cancel(); return; }
+            if (!options.canStart()) { cancel(); return; }
+            press.recording = recording;
+            press.startedAt = performance.now();
             setRecState("recording");
-            optionsRef.current.onRecordingStart?.();
+            options.onRecordingStart?.();
         } catch (e) {
-            startingRef.current = false;
-            fail(e instanceof Error ? e.message : String(e));
+            if (current.current === press) cancel(e instanceof Error ? e.message : "麦克风启动失败");
         }
-    }, [fail]);
+    }
 
-    const handleRelease = useCallback(async () => {
-        pressedRef.current = false;
-        const recording = recordingRef.current;
-        if (!recording) return;
-        recordingRef.current = null;
-
-        const heldMs = Date.now() - startedAtRef.current;
-        if (heldMs < MIN_RECORDING_MS) {
-            recording.cancel();
-            fail("说话时间太短，请按住说完再松开");
+    async function release(id: number) {
+        const press = current.current;
+        if (!press || press.id !== id || press.released) return;
+        press.released = true;
+        if (!press.recording || performance.now() - press.startedAt < 400) {
+            cancel("请按住，等录音开始后说完再松开");
             return;
         }
-
-        busyRef.current = true;
+        const { options, controller: { signal } } = press;
         setRecState("transcribing");
-        optionsRef.current.onTranscribeStart?.();
+        options.onTranscribeStart?.();
+        let audio: string | undefined;
         try {
-            const blob = await recording.stop();
-            if (!blob) { fail("没有录到声音"); return; }
-            // 依次试：角色绑定的识别配置 → 其余配置（例如硅基流动当备用）→ 自家 ear/asr。
-            // 前面几家的超时/额度/域名抽风都不应该把「按住说话」整条堵死。
-            const candidates = resolveCloudSttCandidates(optionsRef.current.characterId, optionsRef.current.appId);
-            let text = "";
-            let lastError: unknown = null;
-            for (const candidate of candidates) {
-                try {
-                    const got = await transcribeAudioBlob(blob, candidate);
-                    if (got.trim()) { text = got.trim(); break; }
-                    lastError = new Error("没有识别到内容");
-                } catch (e) {
-                    lastError = e;
-                }
-                if (!mountedRef.current) return;
-            }
-            if (!text) {
-                try {
-                    const fallback = await transcribeVoiceBlob(blob);
-                    if (fallback.trim()) text = fallback.trim();
-                } catch (e) {
-                    lastError = lastError ?? e;
-                }
-            }
-            if (!mountedRef.current) return;
+            const blob = await press.recording.stop();
+            if (signal.aborted) return;
+            if (!blob?.size) throw new Error("录音为空，请重录");
+            audio = options.voiceMessage ? await dataUrl(blob, signal) : undefined;
+            if (signal.aborted) return;
+            const text = await transcribeBoundRecording(blob, signal, options.characterId, options.appId, options.language);
+            if (signal.aborted || current.current !== press) return;
+            current.current = null;
             setRecState("idle");
-            if (!text) {
-                fail(lastError instanceof Error ? lastError.message : "没有识别到内容");
-                return;
-            }
-            busyRef.current = false;
-            setError("");
-            optionsRef.current.onTranscript(text);
+            options.onTranscript(text, audio);
         } catch (e) {
-            fail(e instanceof Error ? e.message : String(e));
+            if (current.current !== press) return;
+            if (audio) options.onUnrecognized?.(audio);
+            cancel(e instanceof Error ? e.message : "转写失败");
         }
-    }, [fail]);
-
+    }
+    function interrupted(e: React.PointerEvent) {
+        const press = current.current;
+        if (press && press.id === e.pointerId && !press.released) cancel("录音已取消");
+    }
     return {
-        recState,
-        error,
+        recState, error, cancel,
         pressHandlers: {
-            onPointerDown: (e) => {
+            onPointerDown(e: React.PointerEvent) {
+                if (e.button !== 0 || !e.isPrimary || current.current) return;
                 e.preventDefault();
-                try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
-                void handlePress();
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch { return; }
+                void start(e.pointerId);
             },
-            onPointerUp: (e) => {
-                e.preventDefault();
-                void handleRelease();
-            },
-            onPointerCancel: (e) => {
-                e.preventDefault();
-                pressedRef.current = false;
-                recordingRef.current?.cancel();
-                recordingRef.current = null;
-                fail("录音已取消");
-            },
-            onContextMenu: (e) => { e.preventDefault(); },
+            onPointerUp(e: React.PointerEvent) { e.preventDefault(); void release(e.pointerId); },
+            onPointerCancel: interrupted,
+            onLostPointerCapture: interrupted,
+            onContextMenu(e: React.MouseEvent) { e.preventDefault(); },
         },
     };
 }
+export type HoldToTalkHandle = ReturnType<typeof useHoldToTalk>;

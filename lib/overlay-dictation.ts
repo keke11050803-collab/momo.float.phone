@@ -8,13 +8,13 @@
 //
 // 现在的分工：
 //   · 原生只负责录一段 m4a（它有 microphone 类型的前台服务，后台也能开麦）；
-//   · 音频经 ShellBus 的 dictate 事件送到这里，按「语音转文字」绑定逐条试云端识别；
+//   · 音频经 ShellBus 的 dictate 事件送到这里，按「语音转文字」绑定使用已选服务转写；
 //   · 转写结果用 AndroidShell.setOverlayReplyDraft 回填输入框——只回填，不发送。
 
-import { resolveCloudSttCandidates, transcribeAudioBlob } from "@/lib/stt-cloud";
-import { transcribeVoiceBlob } from "@/lib/stt-remote";
+import { transcribeBoundRecording } from "@/lib/stt-cloud";
 
 type ShellDictationBridge = {
+    finishOverlayTranscript?: (id: string, text: string, error: string) => boolean;
     /** 把文字回填到浮窗回复条（空串 = 让原生提示「没听清」）。老壳没有这个方法。 */
     setOverlayReplyDraft?: (text: string) => boolean;
     setOverlayReplyError?: (message: string) => boolean;
@@ -52,36 +52,19 @@ export function submitOverlayReplyDraft(text: string): void {
     }
 }
 
-/**
- * 原生录好的音频 → 逐条试云端识别。
- * 返回第一条非空文字；全失败（没配方案 / 网络断 / 各家都报错）返回空串。
- */
-export async function transcribeOverlayAudio(
-    base64: string,
-    mime: string,
-    characterId?: string,
-): Promise<string> {
-    const candidates = resolveCloudSttCandidates(characterId, "chat");
-    let lastError: unknown = null;
+export async function transcribeOverlayAudio(base64: string, mime: string, signal: AbortSignal, characterId?: string) {
     const bytes = decodeBase64(base64);
-    if (!bytes || bytes.length === 0) throw new Error("浮窗录音数据无效，请重新录音");
-    const blob = new Blob([bytes as unknown as BlobPart], { type: mime || "audio/mp4" });
-    for (const config of candidates) {
-        try {
-            const text = await transcribeAudioBlob(blob, config);
-            const trimmed = text.trim();
-            if (trimmed) return trimmed;
-        } catch (error) {
-            lastError = error;
-            console.warn(
-                "[overlay-dictation] 识别失败，换下一条",
-                config.baseUrl,
-                (error as Error | null)?.message,
-            );
-        }
-    }
-    try { return await transcribeVoiceBlob(blob); }
-    catch (error) { throw lastError ?? error; }
+    if (!bytes?.length) throw new Error("浮窗录音数据无效，请重新录音");
+    const blob = new Blob([bytes as BlobPart], { type: mime || "audio/mp4" });
+    return transcribeBoundRecording(blob, signal, characterId);
+}
+
+export function finishOverlayTranscript(id: string | undefined, text: string, error = "") {
+    const bridge = shellBridge();
+    if (id && bridge?.finishOverlayTranscript) {
+        try { bridge.finishOverlayTranscript(id, text, error); } catch { /* closed */ }
+    } else if (error) submitOverlayReplyError(error);
+    else submitOverlayReplyDraft(text);
 }
 
 export function submitOverlayReplyError(message: string): void {

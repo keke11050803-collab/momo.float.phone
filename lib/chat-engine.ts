@@ -6,7 +6,8 @@ import { loadCharacters } from "./character-storage";
 import { videoCallActionInstruction } from "./call-action-text";
 import { buildScreenEffectPromptHint } from "./chat-screen-effects";
 import { emitChatPluginEvent, runChatPluginTransform } from "./chat-plugin-hooks";
-import { buildChatPluginPromptFragments } from "./chat-plugin-storage";
+import { buildChatPluginPromptFragments, loadChatPlugins } from "./chat-plugin-storage";
+import { createCallSentencePublisher } from "./call-speech";
 import type { LlmRequestPayload } from "./chat-plugin-types";
 import type { Character } from "./character-types";
 import {
@@ -2134,7 +2135,7 @@ export async function buildChatPromptMessages(
     if (resolvedAppId === "chat" && !isOfflineMode && !options?.isolatedPromptContext && !effectiveAppTags?.includes("voice")) {
         llmMessages.push({ role: "system", content: [
             "当你在聊天室发送语音条时，可按情境控制空间位置。格式为 [语音条@左后方远处→突然左耳贴近:实际说出口的台词]。",
-            "可用前后左右、左前方、左后方、右前方、右后方或0至360度。距离可用贴近、身旁、远处或0.3米、2米。箭头按顺序移动，突然表示快速靠近后停住。",
+            "可用前后左右、左前方、左后方、右前方、右后方或0至360度。普通身旁写左边或右边，贴耳低语写左耳贴近或右耳贴近。距离也可用身旁、远处或0.3米、2米。箭头按顺序移动，突然表示快速靠近后停住。",
             "位置写在@后，台词写在冒号后。动作旁白放在语音条外，不要把动作写成需要朗读的台词。无需每次发语音或刻意走位，按角色和情境自然使用。",
         ].join("\n") });
     }
@@ -2156,7 +2157,7 @@ export async function buildChatPromptMessages(
             role: "system",
             content: [
                 "这通电话是立体声的：声音能真的在对方耳边移动。",
-                "只要你确实凑到对方左边/右边、绕到背后或退到面前，就在那一段内容最前面写位置标记：@左耳 / @右耳 / @脑后 / @面前，也支持 @左前方 / @左后方 / @右前方 / @右后方 或 @135度。",
+                "只要你确实凑到对方左边/右边、绕到背后或退到面前，就在那一段内容最前面写位置标记：@左边 / @右边 / @脑后 / @面前。贴耳低语明确写 @左耳贴近 或 @右耳贴近，退回身旁写 @左边 或 @右边。也支持 @左前方 / @左后方 / @右前方 / @右后方 或 @135度。",
                 "要连着走几个点就用箭头串起来：@左耳→脑后→右耳。贴到耳边或退开，就在位置后面接 贴近 / 退开，例如 @左后方远处→突然左耳贴近，先在远处再快速靠近耳边。距离也可写 0.3米 或 2米；位置标记只控制播放，不是要朗读的台词。",
                 "标记是给播放器看的指令，对方听不到也不会看到；不用解释它，也不用每句都写——人没动就别加。",
             ].join("\n"),
@@ -2210,6 +2211,8 @@ export async function buildChatPromptMessages(
 }
 
 export type ChatCompletionCallbacks = {
+    /** Confirmed plain call sentences. Complex transforms use complete-response fallback. */
+    onCallSentence?: (text: string) => void | Promise<void>;
     onTextPart?: (text: string, senderInfo?: {
         characterId: string;
         characterName: string;
@@ -2785,6 +2788,16 @@ async function generateChatCompletionCore(
 ): Promise<ChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled, coverRequest } = await buildChatPromptMessages(session, history, options);
     const requestAppTags = mergeAppTags(options?.appTags, options?.promptProfile?.appTags, options?.appId ?? "chat");
+    // Raw deltas precede output regexes and plugin transforms. Only expose them
+    // when no whole-response transformation or tool round can rewrite them.
+    const earlyCallSpeech = Boolean(callbacks?.onCallSentence)
+        && requestAppTags?.includes("voice")
+        && !toolsEnabled
+        && !preset?.online_thinking_enabled
+        && !preset?.strip_texts?.some(Boolean)
+        && !regexes.some(config => config.rules.some(rule => !rule.disabled && rule.placement.includes(2)))
+        && !loadChatPlugins().some(plugin => plugin.enabled);
+
 
     // 追问有自己的排期时兜底（followup:key），这里只为普通回复生成挂单。
     // 不 await：挂单失败或慢都不拖累本地生成；生成先结束则通过 closed 标记补撤销。
@@ -2866,6 +2879,8 @@ async function generateChatCompletionCore(
                 // 流式分支：与 sendLLMRequest 走同一套请求构造/日志/正则，仅把「整段等待」换成
                 // SSE 增量，并通过 onStreamDelta 把原文增量实时交给 UI 层做预览显示。
                 let streamReasoning = "";
+                const publisher = earlyCallSpeech
+                    ? createCallSentencePublisher(text => callbacks!.onCallSentence!(text)) : null;
                 const streamResult = await sendLLMStreamRequest(config, preset, llmMessages, regexes, meta, {
                     appId: options?.appId ?? "chat",
                     appTags: requestAppTags,
@@ -2873,12 +2888,18 @@ async function generateChatCompletionCore(
                     debugSessionId: session.id,
                     signal: options?.signal,
                 }, {
-                    onDelta: (text) => callbacks?.onStreamDelta?.(text),
+                    onDelta: async (text) => {
+                        await callbacks?.onStreamDelta?.(text);
+                        await publisher?.push(text);
+                    },
                     // 流式下 onReasoningDelta 是单段增量：累积后再喂 onReasoning（保持整段请求语义）
                     // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
                     onReasoningDelta: onlineThinking.enabled ? undefined : (text) => { streamReasoning += text; callbacks?.onReasoning?.(streamReasoning); },
                 });
                 filteredOutput = streamResult.content;
+                if (publisher?.published && !filteredOutput.trimStart().startsWith(publisher.published.trim())) {
+                    throw new ChatEngineError("通话文字在发布后发生变化，本轮已停止，请查看已发布的内容。");
+                }
             } else {
                 filteredOutput = await sendLLMRequest(config, preset, llmMessages, regexes, meta, {
                     appId: options?.appId ?? "chat",

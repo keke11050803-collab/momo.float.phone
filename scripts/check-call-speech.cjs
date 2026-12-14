@@ -1,0 +1,104 @@
+// Offline tests only. No microphone, credentials, or paid API requests.
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const assert = require('node:assert/strict');
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../lib/call-speech.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const exportsForTest = {};
+vm.runInNewContext(code, { exports: exportsForTest, DOMException });
+const { splitCallSpeech, playCallSpeechUnits } = exportsForTest;
+const array = values => Array.from(values);
+const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    assert.deepEqual(array(splitCallSpeech('你好。再见！')), ['你好。', '再见！']);
+    assert.deepEqual(array(splitCallSpeech('价格 3.14。Dr. Smith is here. Really? Yes!')), ['价格 3.14。', 'Dr. Smith is here.', 'Really?', 'Yes!']);
+    assert.deepEqual(array(splitCallSpeech('你好（别在这里。断句）。下一句！')), ['你好（别在这里。断句）。', '下一句！']);
+    assert.deepEqual(array(splitCallSpeech('“好呀！”然后呢？')), ['“好呀！”', '然后呢？']);
+    assert.deepEqual(array(splitCallSpeech('')), []);
+    {
+        const controller = new AbortController();
+        const playback = [deferred(), deferred(), deferred()];
+        const requested = [], played = [], finished = [];
+        const task = playCallSpeechUnits({ units: ['a','b','c'], signal: controller.signal,
+            synthesize: async text => { requested.push(text); return text; },
+            play: clip => { played.push(clip); return { promise: playback[played.length-1].promise, abort() {} }; },
+            onPlayed: clip => finished.push(clip),
+        });
+        await tick();
+        assert.deepEqual(requested, ['a','b']);
+        assert.deepEqual(played, ['a']);
+        assert.deepEqual(finished, []);
+        playback[0].resolve(); await tick();
+        assert.deepEqual(requested, ['a','b','c']);
+        assert.deepEqual(played, ['a','b']);
+        assert.deepEqual(finished, ['a']);
+        playback[1].resolve(); await tick(); playback[2].resolve();
+        assert.deepEqual(array(await task), ['a','b','c']);
+    }
+    {
+        const controller = new AbortController(); controller.abort();
+        let called = false;
+        await assert.rejects(playCallSpeechUnits({units:['a'], signal:controller.signal,
+            synthesize: async () => {called=true;return 'x';}, play() {throw Error('unexpected');}
+        }), {name:'AbortError'});
+        assert.equal(called,false);
+    }
+    {
+        const controller = new AbortController(); const first = deferred(); let played = 0;
+        const task = playCallSpeechUnits({units:['a','b'], signal:controller.signal,
+            synthesize: () => first.promise,
+            play() {played++;throw Error('unexpected');}
+        });
+        controller.abort(); first.resolve('late');
+        await assert.rejects(task,{name:'AbortError'}); assert.equal(played,0);
+    }
+    {
+        const controller = new AbortController(); const playing=deferred(); const requested=[]; let stops=0;
+        const task=playCallSpeechUnits({units:['a','b','c'],signal:controller.signal,
+            synthesize:async text=>{requested.push(text);return text;},
+            play:()=>({promise:playing.promise,abort(){stops++;playing.resolve();}})
+        });
+        await tick(); controller.abort();
+        await assert.rejects(task,{name:'AbortError'});
+        assert.equal(stops,1);assert.deepEqual(requested,['a','b']);
+    }
+    {
+        const controller=new AbortController();const playing=deferred();const played=[];
+        const task=playCallSpeechUnits({units:['a','b','c'],signal:controller.signal,
+            synthesize:async text=>{if(text==='b')throw Error('provider failed');return text;},
+            play:clip=>{played.push(clip);return {promise:playing.promise,abort(){}};}
+        });
+        await tick(); playing.resolve();
+        await assert.rejects(task,/provider failed/);assert.deepEqual(played,['a']);
+    }
+    {
+        await assert.rejects(playCallSpeechUnits({units:['a'],signal:new AbortController().signal,
+            synthesize:async()=>null,play(){throw Error('unexpected');}
+        }),/没有返回音频/);
+    }
+    {
+        const emitted = [];
+        const publisher = exportsForTest.createCallSentencePublisher(text => emitted.push(text));
+        for (const char of '你好。\n第二句！\n尚未完成') await publisher.push(char);
+        assert.deepEqual(emitted, ['你好。\n', '第二句！\n']);
+        assert.equal(publisher.published, '你好。\n第二句！\n');
+        const safe = [];
+        const bilingual = exportsForTest.createCallSentencePublisher(text => safe.push(text));
+        for (const char of 'Hello! | 你好！\n下一句。\n') await bilingual.push(char);
+        assert.deepEqual(safe, []);
+        const tagged = exportsForTest.createCallSentencePublisher(text => safe.push(text));
+        for (const char of '<think>别念。\n</think>正文。\n') await tagged.push(char);
+        assert.deepEqual(safe, []);
+        const pair = exportsForTest.createCallSentencePublisher(text => safe.push(text));
+        await pair.push('EN: Hello.\nZH: 你好。\n');
+        assert.deepEqual(safe, []);
+        const directions = exportsForTest.createCallSentencePublisher(text => safe.push(text));
+        await directions.push('（轻笑）你好。\n');
+        assert.deepEqual(safe, []);
+    }
+    console.log('PASS sentence boundaries, decimal/abbreviation safety, bounded prefetch, real playback completion, early abort, late clips, hangup, synthesis failure and empty audio');
+})().catch(error=>{console.error(error);process.exitCode=1;});

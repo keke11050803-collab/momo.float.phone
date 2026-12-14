@@ -1,5 +1,6 @@
 // lib/tts-service.ts — 语音合成服务
 
+import { splitCallSpeech, playCallSpeechUnits } from "./call-speech";
 import { stripActionsForSpeech } from "./speech-text";
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
 import { loadVoiceConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
@@ -38,7 +39,7 @@ export function resolveVoiceConfig(characterId: string, appId?: ContentAppId): V
 export async function synthesizeSpeech(
     text: string,
     voiceConfig: VoiceApiConfig,
-    options?: { emotion?: string },
+    options?: { emotion?: string; signal?: AbortSignal },
 ): Promise<Blob | null> {
     text = stripActionsForSpeech(text);
     if (!text.trim()) return null;
@@ -46,25 +47,26 @@ export async function synthesizeSpeech(
     const provider = voiceConfig.provider;
 
     if (provider === "Minimax") {
-        return synthesizeMinimax(text, voiceConfig, options?.emotion);
+        return synthesizeMinimax(text, voiceConfig, options?.emotion, options?.signal);
     }
 
     if (provider === "OpenAI") {
-        return synthesizeOpenAI(text, voiceConfig);
+        return synthesizeOpenAI(text, voiceConfig, options?.signal);
     }
 
     if (provider === "FishAudio" || provider === "ElevenLabs") {
-        return synthesizeExternalVoice(text, voiceConfig);
+        return synthesizeExternalVoice(text, voiceConfig, options?.signal);
     }
 
     return null;
 }
 
-async function synthesizeExternalVoice(text: string, config: VoiceApiConfig): Promise<Blob | null> {
+async function synthesizeExternalVoice(text: string, config: VoiceApiConfig, signal?: AbortSignal): Promise<Blob | null> {
     if (!config.apiKey) throw new Error(`${config.provider} API Key 未配置`);
     if (!config.defaultVoice.trim()) throw new Error(`${config.provider} Voice ID 未配置`);
     const response = await fetchWithTimeout("/api/voice/synthesize", {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             provider: config.provider,
@@ -91,16 +93,24 @@ const TTS_TIMEOUT_MS = 120_000;
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = TTS_TIMEOUT_MS): Promise<Response> {
     const controller = new AbortController();
+    const externalSignal = init.signal;
+    const cancel = () => controller.abort();
+    externalSignal?.addEventListener("abort", cancel, { once: true });
+    if (externalSignal?.aborted) cancel();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        return await fetch(url, { ...init, signal: controller.signal });
+        const response = await fetch(url, { ...init, signal: controller.signal });
+        const body = await response.arrayBuffer();
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (e) {
+        if (externalSignal?.aborted) throw new DOMException("通话已取消", "AbortError");
         if (e instanceof DOMException && e.name === "AbortError") {
             throw new Error(`语音合成超时（超过 ${Math.round(timeoutMs / 1000)} 秒无响应）`);
         }
         throw e;
     } finally {
         clearTimeout(timer);
+        externalSignal?.removeEventListener("abort", cancel);
     }
 }
 
@@ -133,7 +143,7 @@ function normalizeMinimaxVolume(vol: number | undefined): number {
     return Math.min(MINIMAX_VOL_MAX, Math.max(MINIMAX_VOL_MIN, Math.round(vol * 10) / 10));
 }
 
-async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?: string): Promise<Blob | null> {
+async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?: string, signal?: AbortSignal): Promise<Blob | null> {
     if (!config.apiKey) throw new Error("Minimax API Key 未配置");
 
     const baseUrl = (config.baseUrl || "https://api.minimaxi.com/v1").replace(/\/$/, "");
@@ -150,6 +160,7 @@ async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?:
 
     const response = await fetchWithTimeout(`${baseUrl}/t2a_v2`, {
         method: "POST",
+        signal,
         headers: {
             Authorization: `Bearer ${config.apiKey}`,
             "Content-Type": "application/json",
@@ -191,12 +202,13 @@ async function synthesizeMinimax(text: string, config: VoiceApiConfig, emotion?:
 
 // ── OpenAI TTS ──────────────────────────────────────
 
-async function synthesizeOpenAI(text: string, config: VoiceApiConfig): Promise<Blob | null> {
+async function synthesizeOpenAI(text: string, config: VoiceApiConfig, signal?: AbortSignal): Promise<Blob | null> {
     if (!config.apiKey) throw new Error("OpenAI API Key 未配置");
 
     const baseUrl = config.baseUrl || "https://api.openai.com/v1";
     const response = await fetchWithTimeout(`${baseUrl.replace(/\/$/, "")}/audio/speech`, {
         method: "POST",
+        signal,
         headers: {
             Authorization: `Bearer ${config.apiKey}`,
             "Content-Type": "application/json",
@@ -555,4 +567,104 @@ export function playAudioBlob(
     });
 
     return { promise, abort: finalize };
+}
+
+/** Replay cached sentence clips in order without another synthesis request. */
+export function playCallAudioClips(
+    clips: Blob[],
+    play: (clip: Blob) => { promise: Promise<void>; abort: () => void },
+): { promise: Promise<void>; abort: () => void } {
+    let canceled = false;
+    let active: (() => void) | null = null;
+    const promise = (async () => {
+        for (const clip of clips) {
+            if (canceled) return;
+            const playback = play(clip);
+            active = playback.abort;
+            await playback.promise;
+            active = null;
+        }
+    })();
+    return { promise, abort: () => { canceled = true; active?.(); } };
+}
+
+/** Decode each complete clip, retaining its samples in a standard WAV archive. */
+export async function combineCallAudio(clips: Blob[]): Promise<Blob | null> {
+    if (!clips.length) return null;
+    if (clips.length === 1) return clips[0];
+    const ctx = getAudioContext();
+    if (!ctx) return null;
+    try {
+        const buffers: AudioBuffer[] = [];
+        let frames = 0;
+        for (const clip of clips) {
+            const buffer = await decodeAudio(ctx, await clip.arrayBuffer());
+            frames += buffer.length;
+            // Bound temporary archive memory to two minutes of mono audio.
+            if (frames > ctx.sampleRate * 120) return null;
+            buffers.push(buffer);
+        }
+        const result = new ArrayBuffer(44 + frames * 2);
+        const view = new DataView(result);
+        const str = (offset: number, value: string) => {
+            for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+        };
+        str(0, "RIFF"); view.setUint32(4, 36 + frames * 2, true);
+        str(8, "WAVE"); str(12, "fmt "); view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+        view.setUint32(24, ctx.sampleRate, true); view.setUint32(28, ctx.sampleRate * 2, true);
+        view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+        str(36, "data"); view.setUint32(40, frames * 2, true);
+        let offset = 44;
+        for (const buffer of buffers) {
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < data.length; i++) {
+                const sample = Math.max(-1, Math.min(1, data[i]));
+                view.setInt16(offset, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+                offset += 2;
+            }
+        }
+        return new Blob([result], { type: "audio/wav" });
+    } catch {
+        return null;
+    }
+}
+
+/** Play confirmed call text in sentence units and retain exact clips for replay.
+ * Explicit spatial routes remain one clip so their motion does not restart.
+ * This overlaps synthesis with playback, not raw model deltas or PCM streaming.
+ */
+export function playCallSpeech(
+    text: string,
+    config: VoiceApiConfig,
+    play: (blob: Blob) => { promise: Promise<void>; abort: () => void },
+    options?: { signal?: AbortSignal; preserveWhole?: boolean; enabled?: () => boolean; onPlayed?: (clip: Blob) => void },
+): { promise: Promise<Blob[]>; abort: () => void } {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    options?.signal?.addEventListener("abort", abort, { once: true });
+    if (options?.signal?.aborted) abort();
+    const sentences = splitCallSpeech(text);
+    // Very long turns should not fan out into dozens of billable requests.
+    // Group adjacent sentences, with at most eight synthesis requests per turn.
+    const size = Math.max(1, Math.ceil(sentences.length / 8));
+    const grouped: string[] = [];
+    for (let i = 0; i < sentences.length; i += size) grouped.push(sentences.slice(i, i + size).join(" "));
+    const units = options?.preserveWhole ? [text].filter(t => t.trim()) : grouped;
+    const promise = playCallSpeechUnits({
+        units,
+        signal: controller.signal,
+        synthesize: async (unit, signal) => {
+            if (options?.enabled && !options.enabled()) { abort(); throw new DOMException("播放已停止", "AbortError"); }
+            return synthesizeSpeech(unit, config, { signal });
+        },
+        play: blob => {
+            if (options?.enabled && !options.enabled()) { abort(); throw new DOMException("播放已停止", "AbortError"); }
+            return play(blob);
+        },
+        onPlayed: options?.onPlayed,
+    }).catch(error => { abort(); throw error; }).finally(() => {
+        options?.signal?.removeEventListener("abort", abort);
+    });
+    return { promise, abort };
 }

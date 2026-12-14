@@ -11,7 +11,7 @@ import { cancelFollowUp } from "@/lib/follow-up-service";
 import { persistCallAudio } from "@/lib/call-audio-storage";
 import { suspendBailoutsForCall } from "@/lib/push-bailout-client";
 import { createSTTSession, type STTSession } from "@/lib/stt-service";
-import { resolveVoiceConfig, synthesizeSpeech, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
+import { resolveVoiceConfig, playCallSpeech, combineCallAudio, playAudioBlob, playAudioBlobViaMediaElement, setCallAudioSessionActive } from "@/lib/tts-service";
 import { isBinauralEnabled } from "@/lib/binaural";
 import { takeRouteTag, type BinauralPlace, type CallNearHint } from "@/lib/binaural-rt";
 import { isCallRecordingSupported } from "@/lib/stt-cloud";
@@ -79,7 +79,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     // 其余设备改按住说话 + 云端转写，播放走媒体元素。没配识别时回落旧行为。
     const iosDeviceRef = useRef(isIOSDevice());
     const iosDevice = iosDeviceRef.current;
-    // 同 voice-call-screen：能录音就有「按住说话」，没配识别就落自家 ear /asr。
+    // 同 voice-call-screen：能录音就有「按住说话」，转写只使用已绑定的识别方案。
     const holdToTalkRef = useRef(!iosDeviceRef.current && isCallRecordingSupported());
     const holdToTalk = holdToTalkRef.current;
     const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
@@ -240,7 +240,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         switch (callState) {
             case "CONNECTING": return initiator === "character" ? "来电..." : "正在呼叫...";
             case "IDLE": return isMuted && !holdToTalk ? "已静音" : (holdToTalk && inputMode === "voice" ? "按住麦克风说话" : "通话中");
-            case "USER_SPEAKING": return holdToTalk ? "松开发送" : "正在聆听...";
+            case "USER_SPEAKING": return holdToTalk ? "松开转文字" : "正在聆听...";
             case "PROCESSING": return holdToTalk && holdInput.recState === "transcribing" ? "识别中..." : "对方正在思考...";
             case "AI_SPEAKING": return "对方正在说话...";
             case "ENDED": return "通话已结束";
@@ -263,6 +263,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             setSubtitles(prev => [...prev, { id: userMsg.id, role: "user", text: userText }]);
         }
 
+        stateRef.current = "PROCESSING";
         setCallState("PROCESSING");
         setInterimText("");
 
@@ -320,14 +321,19 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 const voiceConfig = resolveVoiceConfig(r.characterId);
                 if (voiceConfig && speechText.trim()) {
                     try {
-                        const audioBlob = await synthesizeSpeech(speechText, voiceConfig);
+                        const playback = playCallSpeech(speechText, voiceConfig,
+                            blob => playCallAudio(blob, routeTag.route, routeTag.near, routeTag.points), {
+                                preserveWhole: Boolean(routeTag.route?.length || routeTag.points?.length),
+                                enabled: () => stateRef.current !== "ENDED",
+                            });
+                        audioAbortRef.current = playback.abort;
+                        const clips = await playback.promise;
+                        if (audioAbortRef.current === playback.abort) audioAbortRef.current = null;
                         if (stateRef.current === "ENDED") return;
-                        if (audioBlob) {
-                            // 落库留档：音频进媒体库，引用写进这条消息，供「通话统计」复听原音。
-                            // 群通话每个角色各自合成（音色也可能不同），所以逐条挂、不合并。
+                        const audioBlob = await combineCallAudio(clips);
+                        if (audioBlob && stateRef.current !== "ENDED") {
                             void persistCallAudio(audioBlob, {
-                                sessionId: session.id,
-                                characterId: r.characterId,
+                                sessionId: session.id, characterId: r.characterId,
                             }).then(ref => {
                                 if (!ref) return;
                                 const target = loadChatMessages(session.id).find(item => item.id === aiMsg.id);
@@ -336,14 +342,17 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                                     mediaData: { ...(target.mediaData || {}), callAudioRef: ref },
                                 });
                             });
-                            const { promise, abort } = playCallAudio(audioBlob, routeTag.route, routeTag.near, routeTag.points);
-                            audioAbortRef.current = abort;
-                            await promise;
-                            audioAbortRef.current = null;
                         }
                     } catch (e) {
+                    audioAbortRef.current = null;
+                    if (stateRef.current !== "ENDED" && !(e instanceof DOMException && e.name === "AbortError")) {
                         console.warn("[GroupCall] TTS failed:", e);
+                        setSubtitles(prev => [...prev, {
+                            id: "tts-error-" + Date.now(), role: "assistant",
+                            text: "⚠️ 语音播放未完成，请重听或稍后再试。",
+                        }]);
                     }
+                }
                 }
                 setSpeakingCharId(null);
             }
@@ -456,7 +465,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         runConversationTurn(text);
     }, [typedText, callState, runConversationTurn]);
 
-    // 按住说话（非 iOS）：按下录音，松开转写后走对话轮。群聊无单角色绑定，
+    // 按住说话（非 iOS）：按下录音，松开转写后回填输入框。群聊无单角色绑定，
     // 识别配置取第一个可用的 OpenAI 兼容语音配置。
     const holdInput = useHoldToTalk({
         canStart: () => stateRef.current === "IDLE",
@@ -481,10 +490,16 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         },
     });
 
+    useEffect(() => {
+        if (callState === "ENDED") holdInput.cancel();
+        else if ((minimized || inputMode !== "voice") && holdInput.recState !== "idle") holdInput.cancel("录音已取消");
+    }, [callState, minimized, inputMode, holdInput.recState, holdInput.cancel]);
+
     // ── Hangup ──────────────────────────────────────
     const handleHangup = useCallback(() => {
         // 挂断时收掉安卓壳的原生浮窗
         stopShellCallOverlay();
+        stateRef.current = "ENDED";
         setCallState("ENDED");
         if (sttRef.current) { sttRef.current.abort(); sttRef.current = null; }
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
@@ -546,7 +561,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         label: `群${callTypeLabel} (${characters.length + 1}人)`,
         name: `群${callTypeLabel}`,
         // 按群的第一个角色取「语音转文字」绑定；取不到就走全局默认
-        characterId: characters[0]?.id,
+        characterId: undefined, // 群通话使用全局绑定，与群通话主界面一致
         avatar: voiceBgResolved || resolvedBgs[characters[0]?.id || ""] || characters[0]?.avatar || null,
         getDuration: () => callDurationRef.current,
         // 浮窗里发来的消息一律进队列：忙时排队、空闲时自动补发，不再静默丢弃

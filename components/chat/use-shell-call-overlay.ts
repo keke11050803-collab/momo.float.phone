@@ -27,7 +27,7 @@ import {
     updateShellCallOverlay,
     updateShellCallOverlayPending,
 } from "@/lib/shell-call-overlay";
-import { submitOverlayReplyError, submitOverlayReplyDraft, transcribeOverlayAudio } from "@/lib/overlay-dictation";
+import { finishOverlayTranscript, transcribeOverlayAudio } from "@/lib/overlay-dictation";
 
 type UseShellCallOverlayParams = {
     /** 通话是否已接通（CONNECTING / ENDED 之外的状态） */
@@ -196,7 +196,8 @@ export function useShellCallOverlay(params: UseShellCallOverlayParams) {
     useEffect(() => {
         if (!supported) return;
         ensureShellOverlayListener();
-        return subscribeShellOverlayEvents((event) => {
+        let pending: { id?: string; controller: AbortController } | undefined;
+        const unsubscribe = subscribeShellOverlayEvents((event) => {
             // 只认当前这一通的事件，换通话后旧事件丢弃
             if (event.callId && event.callId !== callIdRef.current) return;
             const handlers = handlersRef.current;
@@ -210,23 +211,27 @@ export function useShellCallOverlay(params: UseShellCallOverlayParams) {
                     if (typeof event.seconds === "number") handlers.onTick(event.seconds);
                     return;
                 }
+                case "cancelDictate":
+                    if (pending && pending.id === event.recordingId) pending.controller.abort();
+                    return;
                 case "dictate": {
-                    // 原生只录了音；转写回到这里，走用户的「语音转文字」绑定（硅基流动/OpenAI），
-                    // 转完只回填输入框，不自动发送——按发送键才进对话。
-                    const audio = event.audio || "";
-                    if (!audio) {
-                        submitOverlayReplyDraft("");
-                        return;
-                    }
-                    void transcribeOverlayAudio(audio, event.mime || "audio/mp4", handlers.characterId)
-                        .then(text => submitOverlayReplyDraft(text))
-                        .catch(error => submitOverlayReplyError(error instanceof Error ? error.message : "语音转写失败"));
+                    if (!handlers.active) return;
+                    pending?.controller.abort();
+                    const id = event.recordingId;
+                    const controller = new AbortController();
+                    pending = { id, controller };
+                    const valid = () => !controller.signal.aborted && handlersRef.current.active
+                        && (!event.callId || event.callId === callIdRef.current);
+                    void transcribeOverlayAudio(event.audio || "", event.mime || "audio/mp4", controller.signal, handlers.characterId)
+                        .then(text => { if (valid()) finishOverlayTranscript(id, text); })
+                        .catch(error => { if (valid()) finishOverlayTranscript(id, "", error instanceof Error ? error.message : "语音转写失败"); });
                     return;
                 }
                 case "restore":
                     handlers.onRestore?.();
                     return;
                 case "hangup":
+                    pending?.controller.abort();
                     handlers.onHangup();
                     return;
                 case "needPermission":
@@ -236,7 +241,8 @@ export function useShellCallOverlay(params: UseShellCallOverlayParams) {
                     return;
             }
         });
-    }, [supported]);
+        return () => { pending?.controller.abort(); unsubscribe(); };
+    }, [supported, params.active]);
 
     // 卸载时收掉浮窗
     useEffect(() => {

@@ -44,13 +44,14 @@ type ShellBridgeLike = {
 };
 
 /** 原生浮窗事件 */
-export type ShellOverlayAction = "restore" | "hangup" | "reply" | "tick" | "dictate" | "needPermission" | "accessibility" | "foregroundApp" | "screenshot" | "checkIn" | "userReply";
+export type ShellOverlayAction = "restore" | "hangup" | "reply" | "tick" | "dictate" | "cancelDictate" | "needPermission" | "accessibility" | "foregroundApp" | "screenshot" | "checkIn" | "userReply";
 
 export type ShellOverlayEvent = {
     action: ShellOverlayAction;
     /** action='reply' 时的文本 */
     text?: string;
     /** action='dictate'：原生录好的一整段音频（base64，不含 data: 前缀） */
+    recordingId?: string;
     audio?: string;
     /** action='dictate'：音频 MIME，原生录的是 audio/mp4 */
     mime?: string;

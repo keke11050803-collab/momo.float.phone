@@ -14,7 +14,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -293,9 +292,10 @@ class CallOverlayService : Service() {
          * 只写进输入框，不自动发送：转写难免有错字，用户得看一眼、改一改再发。
          * 返回 false 表示当前没有活着的浮窗实例（通话已结束）。
          */
-        fun fillReplyError(message: String): Boolean {
+        fun fillReplyError(message: String, id: String? = null): Boolean {
             val instance = liveInstance ?: return false
             instance.main.post {
+                if (!instance.micAwaitReply || (id != null && id != instance.micId)) return@post
                 instance.micAwaitReply = false
                 instance.main.removeCallbacks(instance.micReplyTimeout)
                 instance.replyMic?.text = "🎙"
@@ -304,9 +304,9 @@ class CallOverlayService : Service() {
             return true
         }
 
-        fun fillReplyDraft(text: String): Boolean {
+        fun fillReplyDraft(text: String, id: String? = null): Boolean {
             val instance = liveInstance ?: return false
-            instance.main.post { instance.applyReplyDraft(text) }
+            instance.main.post { if (instance.micAwaitReply && (id == null || id == instance.micId)) instance.applyReplyDraft(text) }
             return true
         }
 
@@ -700,8 +700,8 @@ class CallOverlayService : Service() {
      * 网页按「语音转文字」绑定逐条试云端识别，转完调用
      * AndroidShell.setOverlayReplyDraft 回填输入框——只回填，不自动发送。
      */
-    private var micRecorder: MediaRecorder? = null
-    private var micFile: File? = null
+    private val micRecorder by lazy { HoldRecorder(this, main) }
+    private var micId = ""
     /** 已把音频交给网页、等它转写回填中（期间不接新的一次录音） */
     private var micAwaitReply = false
     private var micPressedAt = 0L
@@ -1373,16 +1373,16 @@ class CallOverlayService : Service() {
         }
     }
 
-    /** 兜底：网页那边（网络断、密钥不对、没配识别方案）一直不回填，20 秒后把按钮复位 */
+    /** 兜底：网页那边（网络断、密钥不对、没配识别方案）一直不回填，超时后把按钮复位 */
     private val micReplyTimeout = Runnable {
         if (!micAwaitReply) return@Runnable
-        micAwaitReply = false
+        finishOverlayDictation()
         replyMic?.text = "🎙"
         toast("识别没成功，再说一次")
     }
 
     private fun startOverlayDictation() {
-        if (micRecorder != null || micAwaitReply) return
+        if (micRecorder.active || micAwaitReply) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -1395,63 +1395,38 @@ class CallOverlayService : Service() {
             toast("网页没在运行，识别不了，先打字吧")
             return
         }
-        // 16k 单声道 AAC：语音识别模型的标配，体积也小（30 秒约 120KB）
-        val file = File(cacheDir, "overlay-dictate.m4a")
-        val recorder = try {
-            @Suppress("DEPRECATION")
-            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
-            r.setAudioSource(MediaRecorder.AudioSource.MIC)
-            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            r.setAudioChannels(1)
-            r.setAudioSamplingRate(16000)
-            r.setAudioEncodingBitRate(32000)
-            r.setOutputFile(file.absolutePath)
-            r.prepare()
-            r.start()
-            r
-        } catch (error: Throwable) {
-            // prepare/start 失败通常是麦克风被别的 App 占着
-            runCatching { file.delete() }
-            toast("录音启动失败：" + (error.message ?: "麦克风被占用"))
-            return
+        val error = micRecorder.start(60_000L) { reason ->
+            replyMic?.text = "🎙"
+            toast(reason)
         }
-        micRecorder = recorder
-        micFile = file
-        micPressedAt = System.currentTimeMillis()
+        if (error != null) { toast(error); return }
+        micPressedAt = android.os.SystemClock.elapsedRealtime()
         replyMic?.text = "松开"
     }
 
     /** 松手：太短的当误触丢掉，够长的停下，把音频交给网页转写。 */
     private fun endOverlayDictation() {
-        val recorder = micRecorder ?: return
-        if (System.currentTimeMillis() - micPressedAt < 400L) {
+        if (!micRecorder.active) return
+        if (android.os.SystemClock.elapsedRealtime() - micPressedAt < 400L) {
             finishOverlayDictation()
             toast("说话太短，按住多说一会儿")
             return
         }
         replyMic?.text = "…"
-        micRecorder = null
-        // 录得太短时 stop 会抛 RuntimeException，release 必须照做
-        runCatching { recorder.stop() }
-        runCatching { recorder.release() }
-        val file = micFile
-        micFile = null
-        val bytes = runCatching {
-            file?.takeIf { it.exists() && it.length() > 0L }?.readBytes()
-        }.getOrNull()
-        runCatching { file?.delete() }
+        val bytes = micRecorder.finish(true)
         if (bytes == null || bytes.isEmpty()) {
             replyMic?.text = "🎙"
             toast("没录到声音，再说一次")
             return
         }
+        micId = java.util.UUID.randomUUID().toString()
         micAwaitReply = true
         // 音频走 ShellBus 事件上行：网页收到后按「语音转文字」绑定识别，
         // 再用 AndroidShell.setOverlayReplyDraft 把文字回填到输入框。
         ShellBus.dispatchOverlayEvent(
             "dictate",
             JSONObject()
+                .put("recordingId", micId)
                 .put("audio", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 .put("mime", "audio/mp4")
                 .put("callId", currentCallId),
@@ -1463,16 +1438,11 @@ class CallOverlayService : Service() {
     private fun cancelOverlayDictation() = finishOverlayDictation()
 
     private fun finishOverlayDictation() {
+        if (micAwaitReply) ShellBus.dispatchOverlayEvent("cancelDictate",
+            JSONObject().put("recordingId", micId).put("callId", currentCallId))
         micAwaitReply = false
         main.removeCallbacks(micReplyTimeout)
-        val recorder = micRecorder
-        micRecorder = null
-        if (recorder != null) {
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
-        }
-        runCatching { micFile?.delete() }
-        micFile = null
+        micRecorder.finish(false)
         replyMic?.text = "🎙"
     }
 

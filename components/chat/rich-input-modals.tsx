@@ -1,10 +1,7 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
-import { CallSttWarningDialog, hideCallSttWarningPermanently, isCallSttWarningHidden } from "./call-stt-warning-dialog";
-import { createSTTSession } from "@/lib/stt-service";
-import { resolveCloudSttCandidates, transcribeAudioBlob } from "@/lib/stt-cloud";
-import { transcribeVoiceMessage } from "@/lib/stt-remote";
+import { useState, useRef } from "react";
+import { useHoldToTalk } from "./use-hold-to-talk";
 
 // ── Photo Input Modal ─────────────────────────────
 
@@ -380,292 +377,31 @@ interface VoiceRecordModalProps {
 }
 
 export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordModalProps) {
-    // 录音后优先使用角色绑定的识别配置，再尝试原有服务端识别。
-    const useCloudStt = true;
-    const [state, setState] = useState<"idle" | "recording" | "processing" | "done">("idle");
     const [inputMode, setInputMode] = useState<"voice" | "text">("voice");
-    const [interim, setInterim] = useState("");
-    const [finalText, setFinalText] = useState("");
-    // 只给模型看的隐藏描述（“只有喘息声”之类），界面上永远不显示
-    const [voiceHint, setVoiceHint] = useState("");
     const [manualText, setManualText] = useState("");
-    const [audioDataUrl, setAudioDataUrl] = useState<string | null>(null);
-    const [showSttWarning, setShowSttWarning] = useState(false);
-    const sttRef = useRef<{ start: () => void; stop: () => void; abort: () => void } | null>(null);
-    const recorderRef = useRef<MediaRecorder | null>(null);
-    const chunksRef = useRef<Blob[]>([]);
-    const streamRef = useRef<MediaStream | null>(null);
-    const gotFinalRef = useRef(false);
-    const transcribeOnStopRef = useRef(false);
-    const aliveRef = useRef(true);
-    const maxTimerRef = useRef<number | null>(null);
-
-    const clearMaxTimer = useCallback(() => {
-        if (maxTimerRef.current !== null) {
-            window.clearTimeout(maxTimerRef.current);
-            maxTimerRef.current = null;
-        }
-    }, []);
-
-    const releaseStream = useCallback(() => {
-        try { streamRef.current?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
-        streamRef.current = null;
-    }, []);
-
-    const showSttCompatibilityWarning = useCallback(() => {
-        if (isCallSttWarningHidden()) {
-            setInputMode("text");
-            return;
-        }
-        setShowSttWarning(true);
-    }, []);
-
-    const handleNeverShowSttWarning = useCallback(() => {
-        hideCallSttWarningPermanently();
-        setShowSttWarning(false);
-        setInputMode("text");
-    }, []);
-
-    const stopRecorder = useCallback(() => {
-        clearMaxTimer();
-        const rec = recorderRef.current;
-        if (!rec) {
-            releaseStream();
-            return;
-        }
-        try {
-            if (rec.state !== "inactive") rec.stop();
-            else releaseStream();
-        } catch {
-            releaseStream();
-        }
-    }, [clearMaxTimer, releaseStream]);
-
-    const transcribe = useCallback(async (blob: Blob) => {
-        setState("processing");
-        setInterim("识别中...");
-        try {
-            let msg: { label: string; hint: string } | undefined;
-            let lastError: unknown;
-            for (const candidate of resolveCloudSttCandidates(characterId)) {
-                try {
-                    const text = await transcribeAudioBlob(blob, candidate);
-                    if (text.trim()) { msg = { label: text.trim(), hint: "" }; break; }
-                } catch (error) { lastError = error; }
-                if (!aliveRef.current) return;
-            }
-            if (!msg) {
-                try { msg = await transcribeVoiceMessage(blob); }
-                catch (error) { throw lastError ?? error; }
-            }
-            if (!aliveRef.current) return;
-            setVoiceHint(msg.hint);
-            if (msg.label || msg.hint) {
-                setFinalText(msg.label);
-                setState("done");
-                setInterim("");
-            } else {
-                setState("idle");
-                setInterim("没听清，再说一次？");
-            }
-        } catch (e) {
-            if (!aliveRef.current) return;
-            setState("idle");
-            setInterim(e instanceof Error && e.message ? `${e.message}，也可以点右上角 Aa 打字` : "转写失败，也可以点右上角 Aa 打字");
-        }
-    }, [characterId]);
-
-    const handleRecorded = useCallback((blob: Blob | null) => {
-        if (!aliveRef.current) return;
-        if (blob && blob.size > 512) {
-            const reader = new FileReader();
-            reader.onload = () => { if (aliveRef.current) setAudioDataUrl(reader.result as string); };
-            reader.readAsDataURL(blob);
-        }
-        if (!transcribeOnStopRef.current) return;
-        transcribeOnStopRef.current = false;
-        if (blob && blob.size > 512) {
-            void transcribe(blob);
-        } else {
-            setState("idle");
-            setInterim("没录到声音，再按一次试试");
-        }
-    }, [transcribe]);
-
-    const startRecording = useCallback(async () => {
-        setInterim("");
+    const [finalText, setFinalText] = useState("");
+    const [audioDataUrl, setAudioDataUrl] = useState("");
+    const hold = useHoldToTalk({
+        characterId, voiceMessage: true,
+        canStart: () => inputMode === "voice" && !audioDataUrl,
+        onTranscript: (text, audio) => { setFinalText(text); setAudioDataUrl(audio || ""); },
+        onUnrecognized: audio => setAudioDataUrl(audio),
+    });
+    const resetRecording = () => {
+        hold.cancel();
         setFinalText("");
-        setVoiceHint("");
-        setAudioDataUrl(null);
-        setState("idle");
-        chunksRef.current = [];
-        gotFinalRef.current = false;
-        transcribeOnStopRef.current = false;
-
-        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-            setInterim("当前环境无法录音");
-            showSttCompatibilityWarning();
-            return;
-        }
-
-        // 桌面：先确认浏览器支持 Web Speech，再开麦，避免闪一下录音界面
-        let stt: { start: () => void; stop: () => void; abort: () => void } | null = null;
-        if (!useCloudStt) {
-            const session = createSTTSession({
-                onInterim: (t) => setInterim(t),
-                onFinal: (t) => {
-                    gotFinalRef.current = true;
-                    setFinalText(t);
-                    setState("done");
-                    stopRecorder();
-                },
-                onError: (e) => {
-                    setInterim(e);
-                    setState("idle");
-                    stopRecorder();
-                    showSttCompatibilityWarning();
-                },
-                onEnd: () => {
-                    if (!gotFinalRef.current) {
-                        setState("idle");
-                        stopRecorder();
-                    }
-                },
-                onNoSpeech: () => {
-                    setInterim("未检测到语音");
-                    setState("idle");
-                    stopRecorder();
-                    showSttCompatibilityWarning();
-                },
-            }, "zh-CN");
-            if (!session.isSupported) {
-                showSttCompatibilityWarning();
-                return;
-            }
-            stt = session;
-        }
-
-        let stream: MediaStream;
-        try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (error) {
-            stt?.abort();
-            const name = error instanceof DOMException ? error.name : "";
-            const reason = name === "NotAllowedError" ? "麦克风权限被拒绝，请检查系统麦克风总开关及小坊的麦克风权限"
-                : name === "NotFoundError" ? "系统未找到可用麦克风"
-                : name === "NotReadableError" ? "麦克风无法读取，可能被其他应用占用或系统音频设备异常"
-                : name === "SecurityError" ? "当前网页环境不允许访问麦克风"
-                : `打开麦克风失败${error instanceof Error ? `（${error.name}：${error.message}）` : ""}`;
-            setInterim(reason);
-            if (!useCloudStt) showSttCompatibilityWarning();
-            return;
-        }
-        if (!aliveRef.current) {
-            stream.getTracks().forEach(t => t.stop());
-            stt?.abort();
-            return;
-        }
-        streamRef.current = stream;
-
-        // 优先 opus：体积小，服务端 ffmpeg 还能转
-        const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
-            .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } });
-        let recorder: MediaRecorder;
-        try {
-            recorder = mime
-                ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
-                : new MediaRecorder(stream);
-        } catch {
-            stt?.abort();
-            releaseStream();
-            setInterim("当前环境无法录音");
-            return;
-        }
-        recorderRef.current = recorder;
-        recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunksRef.current.push(e.data); };
-        recorder.onstop = () => {
-            clearMaxTimer();
-            releaseStream();
-            const blob = chunksRef.current.length > 0
-                ? new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" })
-                : null;
-            handleRecorded(blob);
-        };
-        recorder.start();
-        // 3 分钟上限；再长请分段发
-        maxTimerRef.current = window.setTimeout(() => { stopRecorder(); }, 180_000);
-
-        sttRef.current = stt;
-        setState("recording");
-        setInterim(useCloudStt ? "🎙️ 录音中，说完点方块" : "🎙️ 正在听...");
-        stt?.start();
-    }, [clearMaxTimer, handleRecorded, releaseStream, showSttCompatibilityWarning, stopRecorder, useCloudStt]);
-
-    const stopRecording = () => {
-        if (useCloudStt) {
-            const rec = recorderRef.current;
-            if (!rec || rec.state === "inactive") {
-                setState("idle");
-                setInterim("没在录音，再按一次麦克风");
-                return;
-            }
-            transcribeOnStopRef.current = true;
-            setState("processing");
-            setInterim("识别中...");
-            stopRecorder();
-            return;
-        }
-        sttRef.current?.stop();
-        stopRecorder();
-        setState("processing");
-        setInterim("识别中...");
+        setAudioDataUrl("");
     };
-
-    const resetRecording = useCallback(() => {
-        clearMaxTimer();
-        transcribeOnStopRef.current = false;
-        sttRef.current?.abort();
-        sttRef.current = null;
-        try {
-            if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
-        } catch { /* ignore */ }
-        releaseStream();
-        chunksRef.current = [];
-        setState("idle");
-        setInterim("");
-        setFinalText("");
-        setVoiceHint("");
-        setAudioDataUrl(null);
-    }, [clearMaxTimer, releaseStream]);
-
-    useEffect(() => () => {
-        aliveRef.current = false;
-        clearMaxTimer();
-        sttRef.current?.abort();
-        try {
-            if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
-        } catch { /* ignore */ }
-        releaseStream();
-    }, [clearMaxTimer, releaseStream]);
-
+    const close = () => { hold.cancel(); onClose(); };
     const switchInputMode = () => {
-        if (inputMode === "voice") {
-            resetRecording();
-            setInputMode("text");
-        } else {
-            setState("idle");
-            setInterim("");
-            setFinalText("");
-            setVoiceHint("");
-            setAudioDataUrl(null);
-            setInputMode("voice");
-        }
+        resetRecording();
+        setInputMode(inputMode === "voice" ? "text" : "voice");
     };
-
-    const canSend = inputMode === "text" ? !!manualText.trim() : state === "done" && (!!finalText.trim() || !!voiceHint);
+    const recording = hold.recState === "recording";
+    const canSend = inputMode === "text" ? !!manualText.trim() : !!audioDataUrl && !!finalText.trim();
 
     return (
-        <div className="modal-overlay" onClick={onClose}>
+        <div className="modal-overlay" onClick={close}>
             <div onClick={e => e.stopPropagation()} className="modal-dialog relative">
                 <button
                     type="button"
@@ -694,62 +430,45 @@ export function VoiceRecordModal({ characterId, onSend, onClose }: VoiceRecordMo
                         />
                     ) : (
                         <>
-                            {state === "idle" && (
-                                <button onClick={startRecording} className="w-[64px] h-[64px] rounded-full bg-[var(--c-success)] flex items-center justify-center">
-                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                                    </svg>
-                                </button>
-                            )}
-                            {state === "recording" && (
-                                <button onClick={stopRecording} className="w-[64px] h-[64px] rounded-full bg-[var(--c-danger)] flex items-center justify-center" style={{ animation: "voicecall-pulse 1.5s ease-in-out infinite" }}>
-                                    <svg width="24" height="24" viewBox="0 0 24 24" fill="white"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
-                                </button>
-                            )}
-                            {state === "processing" && (
-                                <div className="w-[64px] h-[64px] rounded-full bg-[var(--c-input)] flex items-center justify-center">
-                                    <svg width="24" height="24" viewBox="0 0 24 24" className="animate-spin" fill="none" stroke="var(--c-icon)" strokeWidth="2"><path d="M12 2a10 10 0 0 1 10 10" strokeLinecap="round" /></svg>
-                                </div>
-                            )}
-                            {state === "done" && (
+                            {audioDataUrl ? (
                                 <>
-                                    <div className="ts-14 text-[var(--c-text)] text-center px-4 leading-relaxed">{finalText || "已录好一段语音"}</div>
-                                    <button type="button" onClick={resetRecording} className="ts-12 text-[var(--c-icon)] underline underline-offset-2">重录</button>
+                                    <textarea value={finalText} onChange={e => setFinalText(e.target.value)} rows={3}
+                                        aria-label="语音转写文字" placeholder="补充或修改文字后再发送" className="voice-text-mode-input" />
+                                    <span className="ts-12 text-[var(--c-icon)]">修改文字不会改变原录音</span>
+                                    <button type="button" onClick={resetRecording} className="ts-12 underline">重录</button>
+                                </>
+                            ) : (
+                                <>
+                                    <button type="button" {...hold.pressHandlers} aria-label="按住说话，松开转文字"
+                                        disabled={hold.recState === "transcribing"}
+                                        style={{ touchAction: "none", userSelect: "none", backgroundColor: recording ? "var(--c-danger)" : "var(--c-success)" }}
+                                        className="w-[64px] h-[64px] rounded-full flex items-center justify-center disabled:opacity-50">
+                                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                                        </svg>
+                                    </button>
+                                    <span aria-live="polite" className="ts-13 text-[var(--c-icon)] text-center px-3">
+                                        {recording ? "录音中，松开转文字" : hold.recState === "starting" ? "正在打开麦克风，请按住…"
+                                            : hold.recState === "transcribing" ? "识别中…" : "按住说话，松开转文字，确认后发送"}
+                                    </span>
                                 </>
                             )}
-                            {interim && (
-                                <span className="ts-13 text-[var(--c-icon)] text-center px-3 leading-snug">{interim}</span>
-                            )}
-                            {state === "idle" && !interim && (
-                                <span className="ts-12 text-[var(--c-icon)] text-center px-3">
-                                    {useCloudStt ? "点麦克风开始录，说完点方块自动转文字" : "点麦克风开始说话，说完点方块"}
-                                </span>
-                            )}
+                            {hold.error && <span role="alert" className="ts-13 text-center px-3">{hold.error}</span>}
                         </>
                     )}
                 </div>
                 <div className="flex gap-3 w-full">
-                    <button onClick={onClose} className="ui-btn ui-btn-ghost ui-btn-bordered-ghost flex-1">取消</button>
+                    <button onClick={close} className="ui-btn ui-btn-ghost ui-btn-bordered-ghost flex-1">取消</button>
                     <button
                         onClick={() => {
                             if (!canSend) return;
                             if (inputMode === "text") onSend(manualText.trim());
-                            else onSend(finalText.trim(), audioDataUrl || undefined, voiceHint || undefined);
+                            else onSend(finalText.trim(), audioDataUrl);
                         }}
                         disabled={!canSend}
                         className="ui-btn ui-btn-success flex-1"
                     >发送</button>
                 </div>
-                {showSttWarning && (
-                    <CallSttWarningDialog
-                        title="语音消息提示"
-                        message={useCloudStt
-                            ? "麦克风没有打开。请在系统设置里允许「小手机」使用麦克风，再回来试一次。也可以点右上角 Aa，改用文字输入来发送语音条内容。"
-                            : "当前浏览器可能不支持语音识别、系统麦克风权限未开启，或麦克风没有输入。你可以点击右上角 Aa，改用文字输入来发送语音条内容。"}
-                        onClose={() => setShowSttWarning(false)}
-                        onNeverShow={handleNeverShowSttWarning}
-                    />
-                )}
             </div>
         </div>
     );

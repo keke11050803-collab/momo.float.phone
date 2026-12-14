@@ -27,6 +27,7 @@ import { useCallKeyboardOffsetStyle } from "./use-call-keyboard-offset";
 import { useHoldToTalk } from "./use-hold-to-talk";
 
 type CallMiniWindowProps = {
+    characterId?: string;
     /** 小窗背景图（角色头像 / 通话背景），没有就用纯色底 */
     imageUrl?: string | null;
     title: string;
@@ -123,7 +124,7 @@ function readStoredGeometry(): Geometry | null {
     }
 }
 
-export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, onReply, pendingCount = 0 }: CallMiniWindowProps) {
+export function CallMiniWindow({ characterId, imageUrl, title, meta, ariaLabel, onRestore, onReply, pendingCount = 0 }: CallMiniWindowProps) {
     const [geo, setGeo] = useState<Geometry>(() => defaultGeometry());
     const [mounted, setMounted] = useState(false);
     // 长按弹出的快捷回复条。原生浮窗那边是另开一个独立窗口，网页里没有窗口
@@ -288,7 +289,8 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
     // 小窗上的「按住说话」：之前这条快捷回复只能打字，通话里想说话还得先
     // 点回全屏。转写走同一套（有配置用用户的接口，没有就自家 ear /asr）。
     const hold = useHoldToTalk({
-        canStart: () => true,
+        characterId,
+        canStart: () => showReply,
         onTranscript: (text) => {
             const clean = text.trim();
             if (!clean) return;
@@ -297,6 +299,7 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
         },
     });
 
+    useEffect(() => { if (!showReply) hold.cancel(); }, [showReply, hold.cancel]);
     if (!mounted) return null;
 
     const node = (
@@ -455,7 +458,7 @@ export function CallMiniWindow({ imageUrl, title, meta, ariaLabel, onRestore, on
                     if (event.key === "Escape") { event.preventDefault(); setShowReply(false); setReplyText(""); }
                 }}
                 placeholder={
-                    hold.recState === "recording" ? "松手就发出去…"
+                    hold.recState === "recording" ? "松开转文字…"
                         : hold.recState === "transcribing" ? "识别中…"
                             : hold.error || "说点什么…"
                 }
