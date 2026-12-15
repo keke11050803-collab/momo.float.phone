@@ -36,6 +36,7 @@ export async function playCallSpeechUnits<T>(options: {
     synthesize: (text: string, signal: AbortSignal) => Promise<T | null>;
     play: (clip: T) => Playback;
     onPlayed?: (clip: T) => void;
+    onStart?: (text: string) => void;
 }): Promise<T[]> {
     const { units, signal } = options;
     const check = () => { if (signal.aborted) throw new DOMException("通话已取消", "AbortError"); };
@@ -59,6 +60,7 @@ export async function playCallSpeechUnits<T>(options: {
         if (!result.ok) throw result.error;
         check();
         const playback = options.play(result.value);
+        options.onStart?.(units[i]);
         const cancelPlayback = () => playback.abort();
         signal.addEventListener("abort", cancelPlayback, { once: true });
         if (signal.aborted) cancelPlayback();

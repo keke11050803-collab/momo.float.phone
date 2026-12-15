@@ -367,6 +367,7 @@ type ChatPromptBuildOptions = {
     appTags?: string[];
     /** 临时指定 API 配置 id（生活现场自动链路用）。不传就走配置绑定。 */
     apiConfigId?: string;
+    callModel?: string;
     attachedImages?: string[];
     excludeOfflineSessionId?: string;
     promptProfile?: CustomAppPromptProfile;
@@ -1919,7 +1920,8 @@ export async function buildChatPromptMessages(
 
     const apiConfigs = loadApiConfigs();
     const overriddenConfig = overrideApiConfigId ? apiConfigs.find(c => c.id === overrideApiConfigId) : undefined;
-    const config = overriddenConfig ?? apiConfigs.find(c => c.id === activeSlot.apiConfigId);
+    const baseConfig = overrideApiConfigId ? overriddenConfig : apiConfigs.find(c => c.id === activeSlot.apiConfigId);
+    const config = baseConfig && options?.callModel ? { ...baseConfig, defaultModel: options.callModel } : baseConfig;
     if (!config) throw new ChatEngineError(`API Configuration not found for ${character.name}.`);
 
     const presets = loadPresets();
@@ -2214,6 +2216,9 @@ export async function buildChatPromptMessages(
     }
     if (!isOfflineMode && effectiveAppTags?.includes("video")) {
         llmMessages.push({ role: "system", content: videoCallActionInstruction(session.videoCallActions === true) });
+    }
+    if (options?.ephemeralSystemNote) {
+        llmMessages.push({ role: "system", content: options.ephemeralSystemNote });
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
 

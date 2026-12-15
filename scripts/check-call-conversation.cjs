@@ -1,0 +1,34 @@
+const assert = require('node:assert/strict');
+const ts = require('typescript');
+function load(name) {
+    const source = require('fs').readFileSync(require.resolve('../lib/'+name+'.ts'),'utf8');
+    const out = {};
+    Function('require','exports',ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(require,out);
+    return out;
+}
+const {correctTranscript,closingTurn,emotionLimiter,stripHangup} = load('call-conversation');
+const roster = [{id:'a',name:'陈怜君',aliases:['小怜']}];
+const fix = text => correctTranscript(text,roster,['a']);
+for(const input of ['陈连军','陈莲君','陈联军','陈怜军']) assert.equal(fix(input),'陈怜君');
+for(const input of ['连君','莲君']) assert.equal(fix(input),'怜君');
+assert.equal(fix('连君，你在吗？'),'怜君，你在吗？');
+assert.equal(fix('关于联军的电影'),'关于联军的电影');
+assert.equal(fix('[噪音]'),'');
+roster.push({id:'b',name:'陈莲君'});
+assert.equal(fix('陈莲君'),'陈莲君');
+assert.equal(fix('连君'),'连君');
+for (const phrase of ['不许挂电话','别挂','不要挂了','你为什么挂电话','请不要挂断']) assert.equal(closingTurn(phrase,false,true).finish('晚安[HANGUP]'),false,phrase);
+for (const phrase of ['挂电话','挂断吧','你先挂吧','结束通话','挂了吧']) assert.ok(closingTurn(phrase,false,false).finish('晚安'),phrase);
+assert.ok(closingTurn(undefined,true,false).finish('晚安'));
+assert.equal(stripHangup('晚安[HANGUP]'),'晚安');
+const limit=emotionLimiter();
+assert.equal(limit('(sighs)(inhale)',1),'(sighs)');
+assert.equal(limit('(breath)',2),'');
+assert.equal(limit('(exhale)',4),'(exhale)');
+const {speechWav,createUtterance}=load('call-listener');
+assert.equal(speechWav([new Float32Array(48000)],48000).size,32044);
+const step=createUtterance(16000,()=>{}, 1000);
+step(new Float32Array(4800).fill(0.5));
+assert.equal(step(new Float32Array(15200)),null);
+assert.ok(step(new Float32Array(800)));
+console.log('PASS call names, ordinary words, collisions, noise, closing intent, emotion cooldown and recording');

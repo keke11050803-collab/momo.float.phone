@@ -645,7 +645,7 @@ export function playCallSpeech(
     text: string,
     config: VoiceApiConfig,
     play: (blob: Blob) => { promise: Promise<void>; abort: () => void },
-    options?: { signal?: AbortSignal; preserveWhole?: boolean; streamAudio?: boolean; enabled?: () => boolean; onPlayed?: (clip: Blob) => void },
+    options?: { signal?: AbortSignal; preserveWhole?: boolean; streamAudio?: boolean; enabled?: () => boolean; onPlayed?: (clip: Blob) => void; onStart?: (text: string) => void },
 ): { promise: Promise<Blob[]>; abort: () => void } {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -680,6 +680,7 @@ export function playCallSpeech(
                     if (!cleaned) return [];
                     const { url, init } = minimaxRequest(cleaned, config, undefined, controller.signal, true);
                     const response = await fetch(url, init);
+                    options?.onStart?.(text);
                     const wav = await readCallPcm(response, controller.signal, 44100, output.push);
                     await output.wait();
                     options?.onPlayed?.(wav);
@@ -704,6 +705,7 @@ export function playCallSpeech(
             return play(blob);
         },
         onPlayed: options?.onPlayed,
+        onStart: options?.onStart,
         });
     };
     const promise = run().catch(error => { abort(); throw error; }).finally(() => {

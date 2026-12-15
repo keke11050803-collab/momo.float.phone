@@ -1,6 +1,11 @@
 "use client";
 import { cleanCallDisplayText, stripActionsForSpeech } from "@/lib/speech-text";
-
+import { listenForUtterance } from "@/lib/call-listener";
+import { transcribeBoundRecording } from "@/lib/stt-cloud";
+import { closingTurn, stripHangup, emotionLimiter } from "@/lib/call-conversation";
+import { loadCallPreferences, saveCallPreferences, prepareCallTranscript, callApiOverride, type CallPreferences } from "@/lib/call-preferences";
+import { callLanguageNote } from "@/lib/call-languages";
+import { CallSettingsPanel } from "./call-settings-panel";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, updateChatMessage, getLatestCharacterStateValues, resolveChatUserAvatar } from "@/lib/chat-storage";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "@/lib/chat-status-region";
@@ -80,9 +85,10 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     const iosDeviceRef = useRef(isIOSDevice());
     const iosDevice = iosDeviceRef.current;
     // 同 voice-call-screen：能录音就有「按住说话」，转写只使用已绑定的识别方案。
-    const holdToTalkRef = useRef(!iosDeviceRef.current && isCallRecordingSupported());
+    const autoMic = useRef(!iosDevice && typeof AudioContext !== "undefined" && !!navigator.mediaDevices?.getUserMedia).current;
+    const holdToTalkRef = useRef(false);
     const holdToTalk = holdToTalkRef.current;
-    const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !holdToTalkRef.current);
+    const androidTextInputOnlyRef = useRef(isAndroidBrowser() && !autoMic);
     const androidTextInputOnly = androidTextInputOnlyRef.current;
     const playCallAudio = useCallback(
         (blob: Blob, route?: BinauralPlace[] | null, near?: CallNearHint, spatialRoute?: import("@/lib/spatial-route").SpatialPoint[]) => {
@@ -101,6 +107,17 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     const [inputMode, setInputMode] = useState<"voice" | "text">(() => androidTextInputOnly ? "text" : "voice");
     const [typedText, setTypedText] = useState("");
     // Track who is currently speaking (for video mode highlight)
+    const [preferences,setPreferences] = useState(loadCallPreferences);
+    const prefsRef=useRef(preferences); prefsRef.current=preferences;
+    const [showSettings,setShowSettings]=useState(false);
+    const [micError,setMicError]=useState("");
+    const captureRef=useRef<AbortController|null>(null);
+    const generationRef=useRef<AbortController|null>(null);
+    const hangupRef=useRef<()=>void>(()=>{});
+    const autoCount=useRef(0), turnNumber=useRef(0);
+    const autoConfig=useRef({enabled:false,minSeconds:20,maxSeconds:60,maxTurns:0});
+    const limitEmotions=useRef(emotionLimiter());
+    const updatePreferences=(p:CallPreferences)=>{prefsRef.current=p;setPreferences(p);saveCallPreferences(p);};
     const [speakingCharId, setSpeakingCharId] = useState<string | null>(null);
 
     const sttRef = useRef<STTSession | null>(null);
@@ -236,6 +253,36 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
     };
 
+    const runTurnRef=useRef(runConversationTurnPlaceholder);
+    function runConversationTurnPlaceholder(_text?:string) { /* updated below before effects */ }
+    const voiceReady=!minimized && !isMuted && inputMode==="voice";
+    const listenTurn=callState==="IDLE" || callState==="USER_SPEAKING";
+    useEffect(()=>{
+        if(!autoMic || !voiceReady || !listenTurn || micError || document.hidden) return;
+        const controller=new AbortController();captureRef.current=controller;
+        const current=()=>!controller.signal.aborted && captureRef.current===controller && !document.hidden && (stateRef.current==="IDLE" || stateRef.current==="USER_SPEAKING");
+        const timer=setTimeout(async()=>{
+            while(current()) try {
+                const language=prefsRef.current.languages.input;
+                const blob=await listenForUtterance(controller.signal,()=>{},()=>{if(current()){stateRef.current="USER_SPEAKING";setCallState("USER_SPEAKING");}},prefsRef.current.pauseMs);
+                if(!current())return;
+                const text=await transcribeBoundRecording(blob,controller.signal,undefined,"group_chat",language);
+                if(!current())return;
+                const cleaned=prepareCallTranscript(text,characters.map(c=>c.id),prefsRef.current.enhance);
+                if(!cleaned){stateRef.current="IDLE";setCallState("IDLE");continue;}
+                void runTurnRef.current(cleaned);return;
+            } catch(error) {
+                if(!current())return;
+                stateRef.current="IDLE";setCallState("IDLE");
+                if(error instanceof Error && error.message==="未识别到文字")continue;
+                setMicError(error instanceof Error ? error.message : "麦克风不可用");return;
+            }
+        },350);
+        const hide=()=>{if(document.hidden)controller.abort();};
+        document.addEventListener("visibilitychange",hide);
+        return ()=>{clearTimeout(timer);controller.abort();document.removeEventListener("visibilitychange",hide);};
+    },[autoMic,voiceReady,listenTurn,micError,characters]);
+
     const stateLabel = (): string => {
         switch (callState) {
             case "CONNECTING": return initiator === "character" ? "来电..." : "正在呼叫...";
@@ -249,6 +296,17 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
 
     // ── Conversation turn ────────────────────────────
     const runConversationTurn = useCallback(async (userText?: string) => {
+        if(stateRef.current==="ENDED" || generationRef.current) return;
+        if(userText !== undefined) {
+            userText=prepareCallTranscript(userText,characters.map(c=>c.id),prefsRef.current.enhance);
+            if(!userText){stateRef.current="IDLE";setCallState("IDLE");return;}
+            autoCount.current=0;
+        }
+        captureRef.current?.abort();
+        const controller=new AbortController();generationRef.current=controller;
+        const p=prefsRef.current; turnNumber.current++;
+        const closing=closingTurn(userText,!userText && autoConfig.current.maxTurns>0 && autoCount.current>=autoConfig.current.maxTurns,p.proactive);
+        let shouldEnd=false;
         if (userText) {
             // 用户开口：自动搭话重新计数（上限按「你开口后」重新算）
             autoChatNotifyRef.current?.userSpoke();
@@ -268,24 +326,28 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         setInterimText("");
 
         try {
-            const results = await generateGroupChatCompletion(session, messagesRef.current, undefined, {
+            const results = await generateGroupChatCompletion({...session,streamOnline:p.streaming}, messagesRef.current, undefined, {
                 appTags: ["group_chat", isVideo ? "video" : "voice"],
                 disableTools: true,
+            signal:controller.signal,
+            ...callApiOverride(p),
+            callNote:["当前为群通话，请短句自然交谈。不要输出动作描写。",callLanguageNote(p.languages.output),closing.note].filter(Boolean).join("\n"),
             });
             if (stateRef.current === "ENDED") return;
 
             for (const r of results) {
                 if (stateRef.current === "ENDED") return;
+            shouldEnd ||= closing.finish(r.responseText);
 
                 const { parts, stateValues, freshStateValues, statusPanel, innerMonologue } = parseAIResponse(
-                    r.responseText,
+                    stripHangup(r.responseText),
                     getLatestCharacterStateValues(r.characterId),
                 );
                 const textParts = parts.filter(p => !p.mediaType && p.content.trim());
                 // @面前→左耳→右耳：指定这句的走位，字幕/TTS 里剔掉标记
                 const routeTag = takeRouteTag(textParts.map(p => p.content).join("\n"));
                 const displayText = cleanCallDisplayText(routeTag.text);
-                const speechText = stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true);
+                const speechText = limitEmotions.current(stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true), turnNumber.current);
 
                 if (!displayText && !(statusPanel || innerMonologue)) continue;
 
@@ -324,7 +386,9 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                         const playback = playCallSpeech(speechText, voiceConfig,
                             blob => playCallAudio(blob, routeTag.route, routeTag.near, routeTag.points), {
                                 preserveWhole: Boolean(routeTag.route?.length || routeTag.points?.length),
-                                enabled: () => stateRef.current !== "ENDED",
+                                signal: controller.signal,
+                        onStart: text => setSubtitles(prev=>[...prev.filter(s=>s.id!==aiMsg.id), {id:aiMsg.id,role:"assistant",text:cleanCallDisplayText(text),senderName:r.characterName,senderCharacterId:r.characterId}]),
+                        enabled: () => stateRef.current !== "ENDED",
                             });
                         audioAbortRef.current = playback.abort;
                         const clips = await playback.promise;
@@ -357,6 +421,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 setSpeakingCharId(null);
             }
 
+        if(shouldEnd){hangupRef.current();return;}
             if (stateRef.current !== "ENDED") {
                 // 说完一轮：安排下一次自动搭话
                 autoChatNotifyRef.current?.assistantSpoke(true);
@@ -372,12 +437,14 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 autoChatNotifyRef.current?.assistantSpoke(false);
                 setCallState("IDLE");
             }
-        }
+        } finally { if(generationRef.current===controller) generationRef.current=null; }
     }, [isVideo, session, playCallAudio]);
 
     // ── Auto-listen ──────────────────────────────────
+    runTurnRef.current=runConversationTurn;
+
     const startListening = useCallback(() => {
-        if (holdToTalk) return; // 按住说话模式不用 Web Speech 自动监听
+        if (holdToTalk || autoMic) return; // 按住说话模式不用 Web Speech 自动监听
         if (androidTextInputOnly) {
             setInputMode("text");
             return;
@@ -417,14 +484,14 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                     else { setInterimText(""); setCallState("IDLE"); }
                 }
             },
-        }, "zh-CN");
+        }, prefsRef.current.languages.input === "en" ? "en-US" : "zh-CN");
 
         sttRef.current = stt;
         if (stt.isSupported) stt.start();
     }, [androidTextInputOnly, holdToTalk, runConversationTurn, characters]);
 
     useEffect(() => {
-        if (holdToTalk) return; // 按住说话模式无自动监听
+        if (holdToTalk || autoMic) return; // 按住说话模式无自动监听
         if (inputMode === "text" && sttRef.current) {
             sttRef.current.abort();
             sttRef.current = null;
@@ -477,8 +544,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
         onTranscript: (text) => {
-            setTypedText(text);
-            setInputMode("text");
+            void runConversationTurn(text);
             setInterimText("");
             setCallState("IDLE");
         },
@@ -498,6 +564,8 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     // ── Hangup ──────────────────────────────────────
     const handleHangup = useCallback(() => {
         // 挂断时收掉安卓壳的原生浮窗
+        if(stateRef.current === "ENDED") return;
+        captureRef.current?.abort();generationRef.current?.abort();
         stopShellCallOverlay();
         stateRef.current = "ENDED";
         setCallState("ENDED");
@@ -507,12 +575,13 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
 
         pushChatMessage({
             sessionId: session.id, role: "user",
-            content: `[我挂断了群${callTypeLabel}](时长 ${formatTime(callDuration)})`,
+            content: `[群${callTypeLabel}已结束](时长 ${formatTime(callDuration)})`,
         });
 
         setTimeout(() => onEnd(), 1500);
     }, [session.id, callDuration, onEnd, callTypeLabel]);
 
+    hangupRef.current=handleHangup;
     // 待发送队列：角色说话/思考时发来的消息先排队，空闲后自动补发，
     // 不再像从前那样忙就直接丢掉（浮窗回复条尤其容易空发）。
     const replyQueue = useCallReplyQueue({
@@ -527,7 +596,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     const autoChat = useCallAutoChat({
         active: callState !== "CONNECTING" && callState !== "ENDED",
         callStateRef: stateRef,
-        runTurn: () => { void runConversationTurn(); },
+        runTurn: () => { autoCount.current++; void runConversationTurn(); },
         beforeTrigger: () => {
             // 触发前先停掉在听的识别，免得把角色自己的声音录进去
             if (sttRef.current) {
@@ -537,6 +606,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             setInterimText("");
         },
     });
+    autoConfig.current=autoChat.config;
     autoChatNotifyRef.current = {
         userSpoke: autoChat.notifyUserSpoke,
         assistantSpoke: autoChat.notifyAssistantSpoke,
@@ -549,6 +619,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         return () => {
             stateRef.current = "ENDED";
             if (sttRef.current) { sttRef.current.abort(); sttRef.current = null; }
+            captureRef.current?.abort();generationRef.current?.abort();
             if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
             setCallAudioSessionActive(false);
         };
@@ -934,7 +1005,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
 
     // ── VOICE MODE RENDER ───────────────────────────
     return (
-        <div className="gcall-root call-bg-default call-keyboard-shift"
+        <div className="gcall-root call-voice-modern call-bg-default call-keyboard-shift"
             {...(inputMode === "text" && callState !== "CONNECTING" && callState !== "ENDED" ? { "data-text-input": "" } : {})}
             style={voiceBgResolved ? { ...keyboardOffsetStyle, background: `url(${voiceBgResolved}) center/cover no-repeat` } : keyboardOffsetStyle}
         >
@@ -956,10 +1027,8 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 </div>
             )}
 
-            {/* 自动搭话：没人出声时让群里随机某位主动找话说 */}
-            {callState !== "CONNECTING" && callState !== "ENDED" && (
-                <CallAutoChatControl config={autoChat.config} onUpdate={autoChat.update} />
-            )}
+            {showSettings && <CallSettingsPanel value={preferences} onChange={updatePreferences} auto={autoChat.config} onAuto={value=>{autoCount.current=0;autoChat.update(value);}} close={()=>setShowSettings(false)}/>}
+            <button className="call-settings-open" onClick={()=>setShowSettings(true)} aria-label="通话设置">⚙</button>
 
             {onMinimize && callState !== "ENDED" && callState !== "CONNECTING" && (
                 <button
@@ -1038,18 +1107,19 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 {/* Subtitle overlay */}
                 <div className="gcall-subtitle-overlay" ref={subtitleScrollRef}>
                     <div className="gcall-subtitle-spacer" aria-hidden="true" />
-                    {subtitles.map((sub) => (
+                    {subtitles.filter(sub=>preferences.subtitles && sub.role==="assistant").map((sub) => (
                         <div key={sub.id} className="gcall-subtitle-bubble" data-role={sub.role}>
                             {sub.senderName && <div className="gcall-subtitle-sender">{sub.senderName}</div>}
                             <BilingualTextBlock text={sub.text} mode="plain" className="call-subtitle-bilingual" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
                         </div>
                     ))}
-                    {interimText && callState === "USER_SPEAKING" && (
+                    {false && interimText && callState === "USER_SPEAKING" && (
                         <div className="gcall-subtitle-bubble" data-interim="">{interimText}</div>
                     )}
                 </div>
 
-                {renderTextInputPanel(false)}
+                {autoMic && inputMode==="voice" && <div className="call-mic-status" role="status">{micError ? <button onClick={()=>setMicError("")}>{micError} · 点此重试</button> : isMuted ? "麦克风已静音" : callState==="USER_SPEAKING" ? "正在收音 · 停顿后自动发送" : callState==="IDLE" ? "正在听 · 停顿后自动发送" : ""}</div>}
+            {renderTextInputPanel(false)}
 
                 {/* Controls bar */}
                 <div className="gcall-controls-bar">

@@ -19,7 +19,34 @@ export function monoWav(frames: Float32Array[], rate: number): Blob {
     return new Blob([buffer], { type: 'audio/wav' });
 }
 
-export function createUtterance(rate: number, onStart: () => void) {
+// Windowed sinc low-pass before decimation. A 48 kHz source needs one third the upload.
+export function speechWav(frames: Float32Array[], rate: number) {
+    if (rate <= 16000) return monoWav(frames, rate);
+    const samples = new Float32Array(frames.reduce((n,x) => n+x.length,0));
+    let offset = 0;
+    for (const frame of frames) { samples.set(frame, offset); offset += frame.length; }
+    const ratio = rate / 16000;
+    const output = new Float32Array(Math.floor(samples.length / ratio));
+    const phases = Array.from({length: 64}, (_, phase) => {
+        const taps = Array.from({length: 48}, (_, j) => {
+            const x = j-23-phase/64;
+            const w = Math.PI * 0.88 / ratio;
+            return (x ? Math.sin(x*w)/x : w) * (1 + Math.cos(Math.PI*x/24));
+        });
+        const sum = taps.reduce((a,b) => a+b,0);
+        return taps.map(t => t/sum);
+    });
+    for (let i=0; i<output.length; i++) {
+        const pos = i*ratio, base = Math.floor(pos);
+        const taps = phases[Math.floor((pos-base)*64)];
+        let sample = 0;
+        for (let j=0;j<taps.length;j++) sample += (samples[base-23+j] ?? 0)*taps[j];
+        output[i] = sample;
+    }
+    return monoWav([output], 16000);
+}
+
+export function createUtterance(rate: number, onStart: () => void, pauseMs = 2000) {
     let frames: Float32Array[] = [];
     let duration = 0, voiced = 0, quiet = 0, floor = 0.003;
     let started = false, finished = false;
@@ -44,17 +71,17 @@ export function createUtterance(rate: number, onStart: () => void) {
             started = true;
             onStart();
         }
-        if (quiet < 950 && duration < 60000) return null;
+        if (quiet < pauseMs && duration < 60000) return null;
         finished = true;
         // Keep the trailing consonants, but avoid uploading a long silent tail.
         while (quiet > 280 && frames.length > 1) quiet -= frames.pop()!.length * 1000 / rate;
-        const wav = monoWav(frames, rate);
+        const wav = speechWav(frames, rate);
         frames = [];
         return wav;
     };
 }
 
-export async function listenForUtterance(signal: AbortSignal, onReady: () => void, onStart: () => void): Promise<Blob> {
+export async function listenForUtterance(signal: AbortSignal, onReady: () => void, onStart: () => void, pauseMs = 2000): Promise<Blob> {
     const canceled = () => new DOMException('收音已取消', 'AbortError');
     if (signal.aborted) throw canceled();
     let stream: MediaStream;
@@ -79,7 +106,7 @@ export async function listenForUtterance(signal: AbortSignal, onReady: () => voi
         if (signal.aborted) throw canceled();
         ctx = new AudioContext();
         const audio = ctx;
-        const next = createUtterance(audio.sampleRate, onStart);
+        const next = createUtterance(audio.sampleRate, onStart, pauseMs);
         return await new Promise<Blob>((resolve, reject) => {
             abort = () => reject(canceled());
             signal.addEventListener('abort', abort, {once: true});

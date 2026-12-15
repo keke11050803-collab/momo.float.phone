@@ -290,6 +290,8 @@ export type GroupChatPromptBuildOptions = {
     disableTools?: boolean;
     promptProfile?: CustomAppPromptProfile | null;
     apiConfigId?: string;
+    callModel?: string;
+    callNote?: string;
 };
 
 async function buildGroupChatPromptMessages(
@@ -308,7 +310,8 @@ async function buildGroupChatPromptMessages(
     const apiConfigs = loadApiConfigs();
     const boundConfigId = options?.apiConfigId || activeSlot.apiConfigId;
     if (!boundConfigId) throw new ChatEngineError("No API Configuration bound for group chat.");
-    const config = apiConfigs.find(c => c.id === boundConfigId);
+    const baseConfig = apiConfigs.find(c => c.id === boundConfigId);
+    const config = baseConfig && options?.callModel ? { ...baseConfig, defaultModel: options.callModel } : baseConfig;
     if (!config) throw new ChatEngineError("API Configuration not found for group chat.");
 
     const presets = loadPresets();
@@ -541,6 +544,7 @@ async function buildGroupChatPromptMessages(
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, history);
 
+    if (options?.callNote) llmMessages.push({ role: "system", content: options.callNote });
     return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
 }
 
@@ -839,6 +843,8 @@ export async function generateGroupChatCompletion(
         disableTools: options?.disableTools,
         promptProfile: options?.promptProfile,
         apiConfigId: options?.apiConfigId,
+        callModel: options?.callModel,
+        callNote: options?.callNote,
     });
     const chars = loadCharacters();
     const participantIds = session.participantIds || [];

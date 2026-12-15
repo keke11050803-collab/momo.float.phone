@@ -26,7 +26,7 @@ const load = (name, deps = {}, env = {}) => {
     await tick();
     function feed(level,n){for(let i=0;i<n;i++)processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(800).fill(level)},outputBuffer:{getChannelData:()=>new Float32Array(800)}});}
     feed(0,500);feed(.4,1);feed(0,30);assert.equal(starts,0);
-    feed(.08,8);feed(0,12);feed(.08,8);feed(0,18);
+    feed(.08,8);feed(0,12);feed(.08,8);feed(0,39);
     assert.equal(starts,1);assert.equal(stopped,0);feed(0,1);
     const audio = await turn;
     assert.equal(ready,1);assert.equal(stopped,1);assert.equal(disconnected,2);
@@ -71,7 +71,7 @@ const load = (name, deps = {}, env = {}) => {
     const capture={current:null}, state={current:'IDLE'};
     const utterance=(_signal,_ready,start)=>{startCallback=start;return new Promise(resolve=>resolveClip=resolve);};
     const recognize=()=>new Promise(resolve=>resolveText=resolve);
-    const env={autoMic:true,readyForVoice:true,listenTurn:true,micError:'',captureRef:capture,stateRef:state,document:{hidden:false},languagesRef:{current:{input:'zh'}},session:{contactId:'fake'},runTurnRef:{current:text=>sent.push(text)},setCallState:value=>state.current=value,setMicStatus:value=>micState=value,setMicError:()=>{},listenForUtterance:utterance,transcribeBoundRecording:recognize,AbortController,setTimeout:fn=>{timers.push(fn);return 0;},clearTimeout:()=>{}};
+    const env={prefsRef:{current:{pauseMs:2000}},autoMic:true,readyForVoice:true,listenTurn:true,micError:'',captureRef:capture,stateRef:state,document:{hidden:false},languagesRef:{current:{input:'zh'}},session:{contactId:'fake'},runTurnRef:{current:text=>sent.push(text)},setCallState:value=>state.current=value,setMicStatus:value=>micState=value,setMicError:()=>{},listenForUtterance:utterance,transcribeBoundRecording:recognize,AbortController,setTimeout:fn=>{timers.push(fn);return 0;},clearTimeout:()=>{}};
     const runEffect=()=>Function(...Object.keys(env), effectSource)(...Object.values(env));
     let cleanup=runEffect();void timers.shift()();startCallback();resolveClip(new Blob(['test']));await tick();resolveText(' hello ');await tick();
     assert.deepEqual(sent,['hello'],'recognized speech submits without confirmation');cleanup();

@@ -1,6 +1,8 @@
 "use client";
 import { cleanCallDisplayText, stripActionsForSpeech } from "@/lib/speech-text";
-
+import { closingTurn, stripHangup, emotionLimiter } from "@/lib/call-conversation";
+import { loadCallPreferences, saveCallPreferences, prepareCallTranscript, callApiOverride, type CallPreferences } from "@/lib/call-preferences";
+import { CallSettingsPanel } from "./call-settings-panel";
 import { useState, useRef, useEffect, useCallback, type CSSProperties } from "react";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, getLatestCharacterStateValues, updateChatMessage, deleteChatMessage, resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "@/lib/chat-status-region";
@@ -137,13 +139,19 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     const [isMuted, setIsMuted] = useState(false);
     const [inputMode, setInputMode] = useState<"voice" | "text">(() => androidTextInputOnly ? "text" : "voice");
     const [typedText, setTypedText] = useState("");
-    const [callStreaming, setCallStreaming] = useState(true);
-    const [languages, setLanguages] = useState<CallLanguages>({ input: "zh", output: "default" });
+    const [callStreaming, setCallStreaming] = useState(() => loadCallPreferences().streaming);
+    const [languages, setLanguages] = useState<CallLanguages>(() => loadCallPreferences().languages);
     const streamingRef = useRef(callStreaming);
     streamingRef.current = callStreaming;
     const languagesRef = useRef(languages);
     languagesRef.current = languages;
     const [bgImageResolved, setBgImageResolved] = useState<string | null>(null);
+    const [preferences, setPreferences] = useState(loadCallPreferences);
+    const prefsRef = useRef(preferences); prefsRef.current = preferences;
+    const [showSettings,setShowSettings] = useState(false);
+    const limitEmotions = useRef(emotionLimiter());
+    const turnNumber = useRef(0);
+    const updatePreferences = (p:CallPreferences) => { prefsRef.current=p; setPreferences(p); saveCallPreferences(p); setCallStreaming(p.streaming); setLanguages(p.languages); languagesRef.current=p.languages; streamingRef.current=p.streaming; };
 
     // 通话是交互阻塞态：通话期间所有主动消息让路；挂断/卸载时 abort 当前通话 turn。
     const callTurnRef = useRef<TurnHandle | null>(null);
@@ -504,6 +512,12 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     const runConversationTurn = useCallback(async (userText?: string) => {
         if (stateRef.current === "ENDED") return;
+    if (userText !== undefined) {
+        userText = prepareCallTranscript(userText,[session.contactId,character.id],prefsRef.current.enhance);
+        if (!userText) { stateRef.current="IDLE"; setCallState("IDLE"); return; }
+    }
+    turnNumber.current++;
+    const closing = closingTurn(userText, !userText && autoChatConfigRef.current.maxTurns > 0 && autoTurnsRef.current >= autoChatConfigRef.current.maxTurns, prefsRef.current.proactive);
         captureRef.current?.abort();
         const streamOnline = streamingRef.current;
         const turnLanguages = { ...languagesRef.current };
@@ -543,12 +557,13 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             const deliver = async (responseText: string) => {
                 if (stateRef.current === "ENDED" || callTurnRef.current?.signal.aborted) return;
             // 4. Process response
+            responseText = stripHangup(responseText);
             const { cleanParts, messageIds, speechMessageIds } = processAIResponse(responseText);
             // 角色可以在这句里写 @面前→左耳→右耳 指定走位：播的时候沿路线滑，
             // 但字幕和 TTS 都要把标记剔掉（不然会念出「左耳右耳」）。
             const routeTag = takeRouteTag(cleanParts.join("\n"));
             const displayText = cleanCallDisplayText(routeTag.text);
-            const speechText = stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true);
+            const speechText = limitEmotions.current(stripActionsForSpeech(stripBilingualForSpeech(routeTag.text), true), turnNumber.current);
 
             if (!displayText) {
                 // 这轮角色没说出内容：下次等更久，避免空转连发
@@ -561,7 +576,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // 带上 messageIds 与实际朗读文本：前者让长按菜单能改到真实记录，
             // 后者让「重听」可以重新合成（不必从渲染后的富文本里再猜一遍）。
             const subtitleId = `ai-${Date.now()}`;
-            setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText, messageIds, speechText, spatialRoute: routeTag.points }]);
+            const showSubtitle = (text: string) => setSubtitles(prev => [...prev.filter(s=>s.id!==subtitleId), { id: subtitleId, role: "assistant", text: cleanCallDisplayText(text), messageIds, speechText, spatialRoute: routeTag.points }]);
+            if (!resolveVoiceConfig(session.contactId) || !speechText) showSubtitle(displayText);
 
             // 6. TTS —— 缩成悬浮窗也照常播。
             // 原先这里遇到小窗直接静默返回，于是「正在生成时退出全屏」那句话
@@ -576,7 +592,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     const playback = playCallSpeech(speechText, voiceConfig,
                         blob => playCallAudio(blob, routeTag.route, routeTag.near, routeTag.points), {
                             signal: callTurnRef.current?.signal,
-                            onPlayed: clip => {
+                            onStart: text => showSubtitle(text),
+                        onPlayed: clip => {
                                 completedClips.push(clip);
                                 cacheAudio(subtitleId, [...completedClips]);
                             },
@@ -623,7 +640,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             // speaker and wait for it even if generation ends with an error.
             let queue = Promise.resolve();
             let failed: unknown;
-            let count = 0;
+
             let aiResponseText: string;
             try {
             aiResponseText = flattenCompletionResult(await generateChatCompletion({ ...session, streamOnline }, messagesRef.current, {
@@ -631,12 +648,13 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 ephemeralSystemNote: [
                     '当前正在语音通话。优先用简短自然的口语直接回应，避免一次长篇发言。直接输出台词，不要把台词包成语音条或动作描写。不输出思考过程。保持角色设定、现有必要控制标记和适用的语气标签。',
                     callLanguageNote(turnLanguages.output),
+                    closing.note,
                 ].filter(Boolean).join('\n'),
                 signal: callTurnRef.current?.signal,
+                ...callApiOverride(prefsRef.current),
             }, {
-                onCallSentence: streamOnline && turnLanguages.output !== "en" && !isBinauralEnabled() && resolveVoiceConfig(session.contactId) ? text => {
-                    if (stateRef.current === "ENDED" || failed || count >= 3) return;
-                    count++;
+                onCallSentence: streamOnline && turnLanguages.output !== "en" && resolveVoiceConfig(session.contactId) ? text => {
+                    if (stateRef.current === "ENDED" || failed) return;
                     queue = queue.then(async () => {
                         if (failed || stateRef.current === "ENDED") return;
                         await deliver(text);
@@ -655,7 +673,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             const remainingText = prefix ? fullText.slice(prefix.length).trim() : aiResponseText;
             if (remainingText.trim()) await deliver(remainingText);
 
-            if (stateRef.current !== "ENDED") {
+        if (closing.finish(aiResponseText)) { hangupRef.current(); return; }
+        if (stateRef.current !== "ENDED") {
                 emptyAutoTurnsRef.current = 0;
                 scheduleNextAutoChat();
                 setCallState("IDLE");
@@ -858,14 +877,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 let language = languagesRef.current.input;
                 try {
                     const blob = await listenForUtterance(signal, () => {
-                        if (current()) setMicStatus("正在听 · 停顿约一秒自动发送");
+                        if (current()) setMicStatus(`正在听 · 停顿 ${prefsRef.current.pauseMs/1000} 秒自动发送`);
                     }, () => {
                         if (!current()) return;
                         language = languagesRef.current.input;
                         stateRef.current = "USER_SPEAKING";
                         setCallState("USER_SPEAKING");
                         setMicStatus("正在收音 · 停顿后自动发送");
-                    });
+                    }, prefsRef.current.pauseMs);
                     if (!current()) return;
                     setMicStatus("正在识别…");
                     const text = await transcribeBoundRecording(blob, signal, session.contactId, "chat", language);
@@ -953,7 +972,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         const endMsg = pushChatMessage({
             sessionId: session.id,
             role: "user",
-            content: `[我挂断了语音通话]`,
+            content: `[语音通话已结束]`,
             mediaData: { callDuration: formatTime(callDuration) },
         });
         messagesRef.current = [...messagesRef.current, endMsg];
@@ -1193,7 +1212,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     return (
         <div
-            className="absolute inset-0 z-[100] flex flex-col text-white overflow-hidden call-bg-default call-keyboard-shift"
+            className="call-voice-modern absolute inset-0 z-[100] flex flex-col text-white overflow-hidden call-bg-default call-keyboard-shift"
             style={bgImageResolved ? { ...keyboardOffsetStyle, background: `url(${bgImageResolved}) center/cover no-repeat` } : keyboardOffsetStyle}
         >
             {/* Dark overlay for readability */}
@@ -1249,130 +1268,8 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 </button>
             )}
 
-            {/* 自动搭话：我不出声时让角色主动找话说（煲电话粥用） */}
-            {callState !== "CONNECTING" && callState !== "ENDED" && (
-                <div
-                    ref={autoChatBoxRef}
-                    style={{
-                        ...AUTO_CHAT_BOX_BASE,
-                        top: autoChatPos.y,
-                        ...(autoChatPos.x == null ? { right: 12 } : { left: autoChatPos.x }),
-                    }}
-                    onPointerDown={handleAutoChatPointerDown}
-                    onPointerMove={handleAutoChatPointerMove}
-                    onPointerUp={handleAutoChatPointerUp}
-                    onPointerCancel={handleAutoChatPointerUp}
-                >
-                    <button
-                        type="button"
-                        aria-label="自动搭话设置"
-                        title={
-                            autoChatConfig.enabled
-                                ? `自动搭话：静默 ${autoChatConfig.minSeconds}~${autoChatConfig.maxSeconds} 秒随机开口`
-                                : "自动搭话：已关闭"
-                        }
-                        style={{
-                            display: "flex", alignItems: "center", gap: 5,
-                            padding: "6px 10px", borderRadius: 999, border: "none",
-                            background: autoChatConfig.enabled ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.18)",
-                            color: autoChatConfig.enabled ? "#1b1b22" : "#fff",
-                            fontSize: 12, fontWeight: 600, cursor: "pointer",
-                            backdropFilter: "blur(8px)",
-                        }}
-                    >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-                        </svg>
-                        {autoChatConfig.enabled
-                            ? `自动搭话 ${autoChatConfig.minSeconds}~${autoChatConfig.maxSeconds}s`
-                            : "自动搭话 关"}
-                    </button>
-
-                    {showAutoChatPanel && (
-                        <div
-                            data-auto-chat-panel=""
-                            style={{
-                                display: "flex", flexDirection: "column", gap: 9,
-                                padding: "11px 12px", borderRadius: 14,
-                                background: "rgba(20,20,26,0.82)", backdropFilter: "blur(10px)",
-                                color: "#fff", fontSize: 12, minWidth: 196,
-                                boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
-                            }}
-                        >
-                            <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                                <span style={{ fontWeight: 600 }}>自动搭话</span>
-                                <input
-                                    type="checkbox"
-                                    checked={autoChatConfig.enabled}
-                                    onChange={(e) => {
-                                        const next = saveCallAutoChatConfig({ ...autoChatConfig, enabled: e.target.checked });
-                                        setAutoChatConfig(next);
-                                        autoTurnsRef.current = 0;
-                                        emptyAutoTurnsRef.current = 0;
-                                        autoChatDeadlineRef.current = 0;
-                                    }}
-                                    style={{ width: 18, height: 18, accentColor: "#fff" }}
-                                />
-                            </label>
-
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                                <span>静默下限</span>
-                                <input
-                                    type="number"
-                                    min={MIN_INTERVAL_SECONDS}
-                                    defaultValue={autoChatConfig.minSeconds}
-                                    title={`最小 ${MIN_INTERVAL_SECONDS} 秒`}
-                                    onBlur={(e) => {
-                                        const next = saveCallAutoChatConfig({ ...autoChatConfig, minSeconds: Number(e.target.value) });
-                                        setAutoChatConfig(next);
-                                        e.target.value = String(next.minSeconds);
-                                        autoChatDeadlineRef.current = 0;
-                                    }}
-                                    style={AUTO_CHAT_INPUT_STYLE}
-                                />
-                            </div>
-
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                                <span>静默上限</span>
-                                <input
-                                    type="number"
-                                    min={autoChatConfig.minSeconds}
-                                    defaultValue={autoChatConfig.maxSeconds}
-                                    title="不小于静默下限"
-                                    onBlur={(e) => {
-                                        const next = saveCallAutoChatConfig({ ...autoChatConfig, maxSeconds: Number(e.target.value) });
-                                        setAutoChatConfig(next);
-                                        e.target.value = String(next.maxSeconds);
-                                        autoChatDeadlineRef.current = 0;
-                                    }}
-                                    style={AUTO_CHAT_INPUT_STYLE}
-                                />
-                            </div>
-
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                                <span>条数上限</span>
-                                <input
-                                    type="number"
-                                    min={0}
-                                    max={MAX_TURNS_LIMIT}
-                                    defaultValue={autoChatConfig.maxTurns}
-                                    title="0 = 不限"
-                                    onBlur={(e) => {
-                                        const next = saveCallAutoChatConfig({ ...autoChatConfig, maxTurns: Number(e.target.value) });
-                                        setAutoChatConfig(next);
-                                        e.target.value = String(next.maxTurns);
-                                    }}
-                                    style={AUTO_CHAT_INPUT_STYLE}
-                                />
-                            </div>
-
-                            <div style={{ opacity: 0.62, lineHeight: 1.5 }}>
-                                静默时长在上下限之间随机取值；条数上限填 0 = 不限。你开口后重新计数。
-                            </div>
-                        </div>
-                    )}
-                </div>
-            )}
+            {showSettings && <CallSettingsPanel value={preferences} onChange={updatePreferences} auto={autoChatConfig} onAuto={value=>{ const next=saveCallAutoChatConfig(value); autoChatConfigRef.current=next; setAutoChatConfig(next); autoTurnsRef.current=0; autoChatDeadlineRef.current=0; }} close={()=>setShowSettings(false)}/>}
+            <button className="call-settings-open" onClick={()=>setShowSettings(true)} aria-label="通话设置">⚙</button>
 
             {/* Content wrapper — force white text so themes don't override call UI */}
             <div className="voicecall-controls gcall-body">
@@ -1389,37 +1286,6 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                         {stateLabel()}
                     </div>
                 </div>
-
-                {callState !== "CONNECTING" && callState !== "ENDED" && (
-                    <div style={{ display: "flex", justifyContent: "center", gap: 12, padding: "8px 12px", color: "#fff" }}>
-                        <label style={{ fontSize: 12 }}>我说
-                            <select aria-label="我的通话语言" value={languages.input}
-                                style={{ color: "#111", marginLeft: 5, borderRadius: 6 }}
-                                onChange={event => {
-                                    const input = event.target.value as CallLanguages["input"];
-                                    languagesRef.current = { ...languagesRef.current, input };
-                                    setLanguages(languagesRef.current);
-                                    if (stateRef.current === "IDLE" && sttRef.current) {
-                                        const stt = sttRef.current; sttRef.current = null;
-                                        stt.abort(); startListening();
-                                    }
-                                }}>
-                                <option value="zh">中文</option><option value="en">英文</option>
-                            </select>
-                        </label>
-                        <label style={{ fontSize: 12 }}>对方说
-                            <select aria-label="对方的通话语言" value={languages.output}
-                                style={{ color: "#111", marginLeft: 5, borderRadius: 6 }}
-                                onChange={event => {
-                                    languagesRef.current = { ...languagesRef.current, output: event.target.value as CallLanguages["output"] };
-                                    setLanguages(languagesRef.current);
-                                }}>
-                                <option value="default">跟随角色</option><option value="zh">中文</option><option value="en">英文＋中文释义</option>
-                            </select>
-                        </label>
-                    </div>
-                )}
-                <div style={{ textAlign: "center", fontSize: 11, opacity: .6 }}><label><input type="checkbox" checked={callStreaming} onChange={event => setCallStreaming(event.target.checked)} /> 流式回复</label> · 切换从下一轮生效</div>
 
                 {/* Center: Avatar + connecting ring */}
                 <div className="flex-none flex justify-center items-center pt-[30px] pb-5">
@@ -1485,6 +1351,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                         </div>
                     )}
                     {subtitles.map((sub, index) => {
+                if (sub.role === "user" || !preferences.subtitles) return null;
                         const isAssistant = sub.role === "assistant";
                         // 「重新生成」只给最后一条角色字幕：它要删掉这句及之后的记录重说，
                         // 对中间句开放会把用户后面说的话一起级联删掉。
@@ -1527,7 +1394,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                     })}
 
                     {/* Interim STT text */}
-                    {interimText && callState === "USER_SPEAKING" && (
+                    {false && interimText && callState === "USER_SPEAKING" && (
                         <div className="call-subtitle" data-interim="">
                             {interimText}
                         </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { LifeApiPanel } from "@/components/settings/life-api-panel";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type CSSProperties } from "react";
 import { sendShellNotification } from "@/lib/shell-notify";
 import { flushSync } from "react-dom";
@@ -4870,6 +4871,10 @@ export function LifeEngineApp({ onClose, initialCharacterId }: { onClose?: () =>
       </section>}
       {tab === "settings" && <div className="grid gap-4 lg:grid-cols-2">
         <LifeDiagnosticsPanel />
+                    <details className="rounded-3xl border border-white/80 bg-white/75 p-4 shadow-sm lg:col-span-2">
+                        <summary className="cursor-pointer text-sm font-semibold text-stone-700">生活现场接口 · 自动调用与角色白名单</summary>
+                        <LifeApiPanel />
+                    </details>
         <section className="rounded-3xl border border-white/80 bg-white/75 p-4 shadow-sm sm:p-6 lg:col-span-2">
           <SectionTitle title="生活系统全局背景"/>
           <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
